@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PAPT — Prisma Access CDSS Proof-of-Value Testing Platform</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <!-- Header -->
+  <header class="header">
+    <div class="header-inner">
+      <div class="header-brand">
+        <div class="brand-logo">
+          <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
+            <circle cx="18" cy="18" r="18" fill="#00C1D4" opacity="0.15"/>
+            <path d="M18 6C11.373 6 6 11.373 6 18C6 24.627 11.373 30 18 30C24.627 30 30 24.627 30 18C30 11.373 24.627 6 18 6Z" fill="#00C1D4" opacity="0.3"/>
+            <path d="M18 10C13.582 10 10 13.582 10 18C10 22.418 13.582 26 18 26C22.418 26 26 22.418 26 18C26 13.582 22.418 10 18 10Z" fill="#00C1D4"/>
+            <path d="M15 15L21 18L15 21V15Z" fill="#003366"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-prisma">Prisma</span>
+          <span class="brand-sase">SASE</span>
+          <span class="brand-divider">|</span>
+          <span class="brand-papt">CDSS Security Validation</span>
+        </div>
+      </div>
+      <div class="header-controls">
+        <div class="global-score" id="globalScore">
+          <div class="score-label">Security Score</div>
+          <div class="score-value" id="scoreValue">—</div>
+        </div>
+        <button class="btn-settings" id="btnSettings" title="Configure PAPT">⚙️</button>
+        <button class="btn-run-all" id="btnRunAll">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="5 3 19 12 5 21 5 3"/>
+          </svg>
+          Run All Tests
+        </button>
+      </div>
+    </div>
+    <div class="header-subtitle">
+      Validating Palo Alto Networks CDSS engines against real attack vectors in real-time
+    </div>
+  </header>
+
+  <!-- Prisma status banner -->
+  <div class="prisma-banner" id="prismaBanner">
+    <div class="banner-inner">
+      <span class="banner-spinner"></span>
+      <span id="bannerText">Checking Prisma Access status...</span>
+      <button class="banner-refresh" onclick="checkPrismaStatus()">↻ Recheck</button>
+    </div>
+  </div>
+
+  <!-- Summary bar -->
+  <div class="summary-bar" id="summaryBar" style="display:none">
+    <div class="summary-item">
+      <span class="summary-dot blocked"></span>
+      <span id="countBlocked">0</span> Blocked
+    </div>
+    <div class="summary-item">
+      <span class="summary-dot not-blocked"></span>
+      <span id="countNotBlocked">0</span> Not Blocked
+    </div>
+    <div class="summary-item">
+      <span class="summary-dot likely-blocked"></span>
+      <span id="countLikelyBlocked">0</span> Likely Blocked
+    </div>
+    <div class="summary-item">
+      <span class="summary-dot unknown"></span>
+      <span id="countUnknown">0</span> Unknown
+    </div>
+    <div class="summary-item">
+      <span class="summary-dot running"></span>
+      <span id="countRunning">0</span> Running
+    </div>
+    <div class="summary-item">
+      <span class="summary-dot error"></span>
+      <span id="countError">0</span> Error
+    </div>
+  </div>
+
+  <!-- Engine grid -->
+  <main class="main-content">
+    <div class="engines-grid" id="enginesGrid">
+      <div class="loading-state">
+        <div class="spinner"></div>
+        <p>Loading attack catalog...</p>
+      </div>
+    </div>
+  </main>
+
+  <!-- Response preview modal -->
+  <div class="modal-overlay" id="responseModal" style="display:none">
+    <div class="modal">
+      <div class="modal-header">
+        <div class="modal-title" id="modalTitle">Test Result</div>
+        <button class="modal-close" id="modalClose">×</button>
+      </div>
+      <div class="modal-body">
+        <!-- Status bar -->
+        <div class="result-meta" id="resultMeta"></div>
+
+        <!-- Tabs -->
+        <div class="tabs" style="margin-bottom:16px">
+          <button class="tab active" data-tab="attack">🎯 Attack Brief</button>
+          <button class="tab" data-tab="traffic">📡 Traffic Inspector</button>
+          <button class="tab" data-tab="response">🛡️ Block Response</button>
+          <button class="tab" data-tab="logs">📋 Prisma Logs</button>
+        </div>
+
+        <!-- Attack Brief -->
+        <div class="tab-panel" id="tab-attack">
+          <div class="attack-brief" id="attackBrief"></div>
+        </div>
+
+        <!-- Traffic Inspector -->
+        <div class="tab-panel hidden" id="tab-traffic">
+          <div class="traffic-view" id="trafficView"></div>
+        </div>
+
+        <!-- Block Response -->
+        <div class="tab-panel hidden" id="tab-response">
+          <div class="section-label">Prisma Access Response Page</div>
+          <div class="iframe-container">
+            <iframe id="responseIframe" sandbox="allow-same-origin" title="Blocked page response"></iframe>
+          </div>
+          <div class="detect-method" id="detectMethod" style="margin-top:10px"></div>
+        </div>
+
+        <!-- Prisma Logs Guide -->
+        <div class="tab-panel hidden" id="tab-logs">
+          <div class="log-guide" id="logGuide"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-overlay" id="settingsModal" style="display:none">
+    <div class="modal">
+      <div class="modal-header">
+        <div class="modal-title">⚙️ PAPT Configuration</div>
+        <button class="modal-close" id="settingsClose">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section">
+          <div class="settings-label">Block Page Signature</div>
+          <div class="settings-hint">
+            Paste the exact unique string you added to your Prisma custom block page.
+            E.g. <code>PAPT_BLOCKED_TRUE</code>
+          </div>
+          <input type="text" id="cfgSignature" placeholder="e.g. PAPT_BLOCKED_TRUE" autocomplete="off">
+        </div>
+        <div class="settings-section">
+          <div class="settings-label">DNS Sinkhole IP</div>
+          <div class="settings-hint">
+            Prisma Access → DNS Security → Sinkhole Settings. Default: <code>72.5.65.111</code>
+          </div>
+          <input type="text" id="cfgSinkhole" placeholder="72.5.65.111">
+        </div>
+        <div class="settings-section">
+          <div class="settings-label">Tenant Name <span style="font-weight:400;color:var(--text-muted)">(optional, display only)</span></div>
+          <input type="text" id="cfgTenant" placeholder="e.g. Acme Corp">
+        </div>
+        <div class="settings-actions">
+          <button class="btn-run-all" id="cfgSave" style="font-size:13px;padding:9px 20px">Save</button>
+          <button class="btn-test-detect" id="cfgTestDetect">Test Detection</button>
+          <span id="cfgStatus" class="cfg-status"></span>
+        </div>
+        <div id="cfgDetectResult" style="display:none" class="detect-result"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="footer-inner">
+      <div class="footer-disclaimer">
+        ⚠️ <strong>Disclaimer:</strong> This is a personal tool created by <strong>Yair Shaya</strong>,
+        Palo Alto Networks SE. This is <em>NOT</em> an official Palo Alto Networks product or service.
+        Use only in authorized environments with Prisma Access configured. All test data is synthetic.
+      </div>
+      <div class="footer-version">PAPT v1.0 — Prisma SASE CDSS Validation</div>
+    </div>
+  </footer>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

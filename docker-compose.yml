@@ -1,0 +1,21 @@
+version: "3.9"
+
+services:
+  papt:
+    build: .
+    image: papt:latest
+    container_name: papt
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    # Use the host's DNS so traffic goes through Prisma Access DNS Security
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    environment:
+      - PYTHONUNBUFFERED=1
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
