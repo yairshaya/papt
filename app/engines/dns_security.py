@@ -41,13 +41,53 @@ def _session_id(prefix: str) -> str:
     return prefix + hashlib.md5(str(time.time()).encode()).hexdigest()[:8]
 
 
+def _get_dns_server() -> str:
+    """
+    Find the DNS server GP pushed (e.g. 100.92.1.1) so queries go through
+    the DNS Security proxy, not just as raw traffic to 8.8.8.8.
+
+    When GP is connected, it pushes its own DNS server to the GP adapter.
+    Queries to THAT server go through the DNS proxy → Prisma DNS Security.
+    Queries to 8.8.8.8 go through the tunnel as raw traffic, bypassing the proxy.
+    """
+    import subprocess, re
+    try:
+        result = subprocess.run(
+            ["ipconfig", "/all"], capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=5
+        )
+        lines = result.stdout.split("\n")
+        in_gp = False
+        for line in lines:
+            # Detect GlobalProtect adapter section
+            if any(x.lower() in line.lower() for x in ["GlobalProtect", "PANGPS", "PanGPS", "gpvpn", "PA Virtual", "Palo Alto"]):
+                in_gp = True
+            if in_gp and "DNS Servers" in line:
+                # Extract first IPv4 address that is not loopback
+                m = re.search(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", line)
+                if m:
+                    ip = m.group(1)
+                    if not ip.startswith("127") and ip != "0.0.0.0":
+                        return ip
+            # Also scan next lines for continuation of DNS server list
+            if in_gp and re.match(r"^\s+(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", line):
+                m = re.search(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", line)
+                if m and not m.group(1).startswith("127"):
+                    return m.group(1)
+    except Exception:
+        pass
+    # Fallback: 8.8.8.8 — goes through tunnel but only as raw traffic, not DNS proxy
+    return "8.8.8.8"
+
+
 def _dns_query(domain: str, timeout: float = 5.0) -> dict:
     """
-    Send DNS A query via raw IPv4 socket to 8.8.8.8:53.
-    In full-tunnel GP mode this goes through Prisma DNS Security.
-    Completely bypasses the Windows DNS stub (::1) which doesn't go through GP.
+    Send DNS A query via raw IPv4 socket to the GP-pushed DNS server.
+    Queries to the GP DNS server go through the DNS Security proxy.
+    Completely bypasses ::1 which does NOT go through GP.
     """
     start = time.monotonic()
+    nameserver = _get_dns_server()
 
     # Build minimal DNS A-query packet
     tx_id = b"\xab\xcd"
@@ -64,15 +104,15 @@ def _dns_query(domain: str, timeout: float = 5.0) -> dict:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(timeout)
     try:
-        s.sendto(pkt, ("8.8.8.8", 53))
+        s.sendto(pkt, (nameserver, 53))
         response, _ = s.recvfrom(4096)
         duration = int((time.monotonic() - start) * 1000)
         ips = _parse_a_records(response)
-        return {"ips": ips, "error": None, "duration_ms": duration}
+        return {"ips": ips, "error": None, "duration_ms": duration, "nameserver": nameserver}
     except socket.timeout:
-        return {"ips": [], "error": "timeout", "duration_ms": int((time.monotonic()-start)*1000)}
+        return {"ips": [], "error": "timeout", "duration_ms": int((time.monotonic()-start)*1000), "nameserver": nameserver}
     except Exception as e:
-        return {"ips": [], "error": str(e), "duration_ms": int((time.monotonic()-start)*1000)}
+        return {"ips": [], "error": str(e), "duration_ms": int((time.monotonic()-start)*1000), "nameserver": nameserver}
     finally:
         s.close()
 
