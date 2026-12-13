@@ -27,57 +27,107 @@ def _session_id(prefix: str) -> str:
     return prefix + hashlib.md5(str(time.time()).encode()).hexdigest()[:8]
 
 
-def _get_ipv4_nameservers() -> list:
-    """
-    Return the system's IPv4 DNS servers.
-    Skips IPv6 addresses (::1 etc.) that GlobalProtect doesn't intercept.
-    When GP is connected, the IPv4 DNS server IS Prisma's resolver.
-    """
-    try:
-        import dns.resolver
-        resolver = dns.resolver.Resolver()
-        ipv4 = [ns for ns in resolver.nameservers if ":" not in str(ns)]
-        if ipv4:
-            return ipv4
-    except Exception:
-        pass
-    # Fallback: use common DNS servers (GP will intercept these when active)
-    return ["8.8.8.8", "1.1.1.1"]
-
-
 def _dns_query(domain: str, timeout: float = 5.0) -> dict:
     """
-    Send a DNS A query over IPv4 UDP so GlobalProtect can intercept it.
-    Using socket.getaddrinfo can route through ::1 (IPv6 loopback) which
-    bypasses the GP tunnel and Prisma DNS Security entirely.
-    """
-    import dns.message
-    import dns.query as dns_q
-    import dns.name as dns_name
-    import dns.rdatatype
+    Send a DNS A query using a raw IPv4 UDP socket directly to 8.8.8.8.
 
-    nameservers = _get_ipv4_nameservers()
+    WHY: Windows has a local DNS stub resolver on ::1 (IPv6 loopback).
+    socket.getaddrinfo() and dns.resolver.Resolver() both use this stub,
+    which means queries NEVER go through GlobalProtect and bypass Prisma
+    DNS Security entirely.
+
+    By sending a raw UDP packet to 8.8.8.8:53 over an explicit AF_INET
+    socket, we force IPv4. When GlobalProtect is connected in full-tunnel
+    mode, all outbound IPv4 traffic (including to 8.8.8.8:53) is routed
+    through the Prisma tunnel where DNS Security inspects it.
+    """
     start = time.monotonic()
 
-    for ns in nameservers:
-        try:
-            qname = dns_name.from_text(domain if domain.endswith(".") else domain + ".")
-            q = dns.message.make_query(qname, dns.rdatatype.A)
-            r = dns_q.udp(q, ns, port=53, timeout=timeout)
-            duration = int((time.monotonic() - start) * 1000)
+    # Build a minimal DNS A-query packet (no external library)
+    tx_id = b"\xab\xcd"
+    flags = b"\x01\x00"          # QR=0 Query, RD=1 recursion desired
+    qdcount = b"\x00\x01"
+    ancount = b"\x00\x00"
+    nscount = b"\x00\x00"
+    arcount = b"\x00\x00"
+    header = tx_id + flags + qdcount + ancount + nscount + arcount
 
-            ips = []
-            for answer in r.answer:
-                for item in answer:
-                    if hasattr(item, "address"):
-                        ips.append(item.address)
+    # Encode domain as DNS name labels
+    qname = b""
+    for label in domain.rstrip(".").split("."):
+        encoded = label.encode("ascii", errors="replace")
+        qname += bytes([len(encoded)]) + encoded
+    qname += b"\x00"
+    question = qname + b"\x00\x01\x00\x01"   # QTYPE=A, QCLASS=IN
 
-            return {"ips": ips, "error": None, "nameserver": ns, "duration_ms": duration}
-        except Exception as e:
-            continue
+    query_packet = header + question
 
-    duration = int((time.monotonic() - start) * 1000)
-    return {"ips": [], "error": "All nameservers failed", "duration_ms": duration}
+    # Send via explicit IPv4 socket — GP intercepts this, ::1 is never used
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+
+    try:
+        s.sendto(query_packet, ("8.8.8.8", 53))
+        response, server_addr = s.recvfrom(4096)
+        duration = int((time.monotonic() - start) * 1000)
+
+        # Parse answer section for A records
+        ips = _parse_dns_a_records(response)
+        return {"ips": ips, "error": None, "nameserver": "8.8.8.8", "duration_ms": duration}
+
+    except socket.timeout:
+        duration = int((time.monotonic() - start) * 1000)
+        return {"ips": [], "error": "timeout", "nameserver": "8.8.8.8", "duration_ms": duration}
+    except Exception as e:
+        duration = int((time.monotonic() - start) * 1000)
+        return {"ips": [], "error": str(e), "nameserver": "8.8.8.8", "duration_ms": duration}
+    finally:
+        s.close()
+
+
+def _parse_dns_a_records(data: bytes) -> list:
+    """Parse A record IPs from a raw DNS response packet."""
+    if len(data) < 12:
+        return []
+    ancount = (data[6] << 8) | data[7]
+    if ancount == 0:
+        return []
+
+    # Skip header (12 bytes) and question section
+    pos = 12
+    # Skip question name
+    while pos < len(data):
+        if data[pos] == 0:
+            pos += 1
+            break
+        elif (data[pos] & 0xC0) == 0xC0:
+            pos += 2
+            break
+        else:
+            pos += data[pos] + 1
+    pos += 4  # skip QTYPE + QCLASS
+
+    ips = []
+    for _ in range(ancount):
+        if pos >= len(data):
+            break
+        # Skip name (may be pointer)
+        if pos < len(data) and (data[pos] & 0xC0) == 0xC0:
+            pos += 2
+        else:
+            while pos < len(data) and data[pos] != 0:
+                pos += data[pos] + 1
+            pos += 1
+        if pos + 10 > len(data):
+            break
+        rtype = (data[pos] << 8) | data[pos + 1]
+        rdlength = (data[pos + 8] << 8) | data[pos + 9]
+        pos += 10
+        if rtype == 1 and rdlength == 4 and pos + 4 <= len(data):
+            ip = ".".join(str(data[pos + i]) for i in range(4))
+            ips.append(ip)
+        pos += rdlength
+    return ips
 
 
 async def _check_arrival(runner: TestRunner, session_id: str, since: float):
