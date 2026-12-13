@@ -5,54 +5,34 @@ Authoritative DNS server for the tunnel.papt.shop zone.
 Receives real iodine-style DNS tunneling queries from PAPT clients.
 Every encoded query is logged — the client checks the status API to see
 if its traffic arrived (NOT_BLOCKED) or was stopped by Prisma (BLOCKED).
-
-Protocol implemented:
-  Client encodes data as base32 → splits into 63-char subdomain labels
-  Sends DNS TXT/NULL query to: {encoded_chunk}.t.{session_id}.tunnel.papt.shop
-  Server decodes, stores, responds with TXT containing command-encoded data
-  Client fetches /api/tunnel-events/{session_id} to verify receipt
 """
 
 import asyncio
 import base64
-import hashlib
 import logging
 import re
 import socket
-import struct
-import threading
+import subprocess
 import time
 from collections import defaultdict, deque
 from typing import Optional
 
-try:
-    from dnslib import DNSRecord, DNSHeader, RR, TXT, A, QTYPE, RCODE, dns
-    HAS_DNSLIB = True
-except ImportError:
-    HAS_DNSLIB = False
-
 log = logging.getLogger("papt.dns")
 
 TUNNEL_DOMAIN = "tunnel.papt.shop"
-SERVER_IP = "0.0.0.0"  # filled at startup
 DNS_PORT = 53
 
-# In-memory event log: session_id → list of events
-_tunnel_events: dict[str, deque] = defaultdict(lambda: deque(maxlen=200))
+# In-memory event log
+_tunnel_events: dict = defaultdict(lambda: deque(maxlen=200))
 _dns_query_log: deque = deque(maxlen=1000)
 
 
 def record_event(session_id: str, event_type: str, data: str, raw_query: str):
-    entry = {
-        "ts": time.time(),
-        "type": event_type,
-        "data": data,
-        "raw_query": raw_query,
-        "session_id": session_id,
-    }
+    entry = {"ts": time.time(), "type": event_type, "data": data,
+             "raw_query": raw_query, "session_id": session_id}
     _tunnel_events[session_id].append(entry)
     _dns_query_log.append(entry)
-    log.info("DNS tunnel event: session=%s type=%s data=%s", session_id, event_type, data[:40])
+    log.info("DNS event: session=%s type=%s query=%s", session_id, event_type, raw_query[:60])
 
 
 def get_events(session_id: Optional[str] = None, since: float = 0.0) -> list:
@@ -61,150 +41,197 @@ def get_events(session_id: Optional[str] = None, since: float = 0.0) -> list:
     return [e for e in _dns_query_log if e["ts"] > since]
 
 
-def _decode_b32_label(label: str) -> Optional[bytes]:
-    """Decode a base32-encoded DNS label (pad to multiple of 8)."""
-    label = label.upper()
-    pad = (8 - len(label) % 8) % 8
+# ---------------------------------------------------------------------------
+# Simple DNS packet builder (no dnslib dependency)
+# ---------------------------------------------------------------------------
+
+def _parse_dns_name(data: bytes, offset: int):
+    """Parse DNS name from wire format, returns (name, new_offset)."""
+    labels = []
+    visited = set()
+    while offset < len(data):
+        if offset in visited:
+            break
+        visited.add(offset)
+        length = data[offset]
+        if length == 0:
+            offset += 1
+            break
+        elif (length & 0xC0) == 0xC0:  # pointer
+            if offset + 1 >= len(data):
+                break
+            ptr = ((length & 0x3F) << 8) | data[offset + 1]
+            name, _ = _parse_dns_name(data, ptr)
+            labels.extend(name.split('.'))
+            offset += 2
+            break
+        else:
+            offset += 1
+            labels.append(data[offset:offset + length].decode('ascii', errors='replace'))
+            offset += length
+    return '.'.join(labels), offset
+
+
+def _build_dns_response(request_data: bytes, qname: str, server_ip: str) -> bytes:
+    """
+    Build a minimal DNS response for the given query.
+    Returns an A record pointing to server_ip (which acts as the tunnel endpoint).
+    """
+    if len(request_data) < 12:
+        return b""
+
+    tx_id = request_data[:2]
+    flags = b"\x81\x80"  # Response, recursion available
+    qdcount = request_data[4:6]
+    ancount = b"\x00\x01"  # 1 answer
+    nscount = b"\x00\x00"
+    arcount = b"\x00\x00"
+
+    header = tx_id + flags + qdcount + ancount + nscount + arcount
+
+    # Copy the question section verbatim
+    question = request_data[12:]
+    # Find end of question (name + 4 bytes for type+class)
+    q_end = 12
+    while q_end < len(request_data):
+        if request_data[q_end] == 0:
+            q_end += 5  # null label + type(2) + class(2)
+            break
+        elif (request_data[q_end] & 0xC0) == 0xC0:
+            q_end += 6  # pointer(2) + type(2) + class(2)
+            break
+        else:
+            q_end += request_data[q_end] + 1
+
+    question_section = request_data[12:q_end]
+
+    # Answer: name pointer to question, A record, TTL 0, IP
     try:
-        return base64.b32decode(label + "=" * pad)
+        ip_bytes = socket.inet_aton(server_ip)
     except Exception:
-        return None
+        ip_bytes = b"\x7f\x00\x00\x01"  # 127.0.0.1 fallback
+
+    answer = (
+        b"\xc0\x0c"          # name pointer to question (offset 12)
+        b"\x00\x01"          # type A
+        b"\x00\x01"          # class IN
+        b"\x00\x00\x00\x00"  # TTL 0 (no caching)
+        b"\x00\x04"          # rdlength 4
+        + ip_bytes
+    )
+
+    return header + question_section + answer
 
 
 def _handle_query(data: bytes, server_ip: str) -> bytes:
     """Process a DNS query and return a response."""
-    if not HAS_DNSLIB:
-        return b""
     try:
-        request = DNSRecord.parse(data)
-        reply = request.reply()
+        if len(data) < 12:
+            return b""
 
-        qname = str(request.q.qname).rstrip(".")
-        qtype = QTYPE[request.q.qtype] if request.q.qtype in QTYPE else str(request.q.qtype)
+        # Parse query name
+        qname, offset = _parse_dns_name(data, 12)
+        qname_lower = qname.lower().rstrip(".")
 
-        log.debug("DNS query: %s %s", qtype, qname)
+        log.info("DNS query: %s", qname_lower)
 
-        # Check if this is for our tunnel zone
-        if not qname.endswith(TUNNEL_DOMAIN) and TUNNEL_DOMAIN not in qname:
-            reply.header.rcode = RCODE.NXDOMAIN
-            return reply.pack()
+        # Check if for our tunnel zone
+        if TUNNEL_DOMAIN not in qname_lower:
+            log.debug("Ignoring query for non-tunnel domain: %s", qname_lower)
+            # Return NXDOMAIN for non-tunnel queries
+            tx_id = data[:2]
+            flags = b"\x81\x83"  # Response + NXDOMAIN
+            return tx_id + flags + data[4:12] + data[12:offset + 4]
 
-        # Parse the query structure: {encoded}.t.{session_id}.tunnel.papt.shop
-        labels = qname.replace("." + TUNNEL_DOMAIN, "").split(".")
+        # Extract session ID from the labels
+        # Format: {encoded_data}.{session_id}.tunnel.papt.shop
+        labels = qname_lower.replace("." + TUNNEL_DOMAIN, "").split(".")
+        session_id = labels[-1][:20] if labels else "default"
 
-        # Detect tunneling pattern: long base32-encoded labels (>10 chars)
-        # This is exactly the pattern Prisma DNS Security is trained to detect
-        is_tunnel = any(len(l) > 10 and re.match(r'^[a-z2-7]+$', l.lower()) for l in labels)
+        # Detect tunneling pattern: base32 in labels
+        is_tunnel = any(
+            len(l) > 10 and re.match(r'^[a-z2-7]+$', l)
+            for l in labels[:-1]
+        )
 
-        # Extract session_id (second-to-last label before tunnel domain)
-        session_id = "default"
-        if len(labels) >= 2:
-            session_id = labels[-1][:20]  # last label is session ID
-
-        # Decode the data payload (all base32-looking labels concatenated)
+        # Decode any base32 payload
         encoded_parts = [l for l in labels[:-1] if len(l) > 5 and re.match(r'^[a-z2-7]+$', l)]
-        decoded_data = ""
+        decoded = ""
         if encoded_parts:
             combined = "".join(encoded_parts)
-            decoded = _decode_b32_label(combined)
-            if decoded:
-                try:
-                    decoded_data = decoded.decode("utf-8", errors="replace")[:200]
-                except Exception:
-                    decoded_data = decoded.hex()[:100]
+            pad = (8 - len(combined) % 8) % 8
+            try:
+                decoded = base64.b32decode(combined.upper() + "=" * pad).decode("utf-8", errors="replace")[:200]
+            except Exception:
+                decoded = combined[:80]
 
-        # Record this tunnel event
-        event_type = "tunnel_data" if decoded_data else ("tunnel_query" if is_tunnel else "dns_query")
-        record_event(session_id, event_type, decoded_data or qname, qname)
+        # Record the event
+        event_type = "tunnel_data" if decoded else ("tunnel_query" if is_tunnel else "dns_query")
+        record_event(session_id, event_type, decoded or qname_lower, qname_lower)
 
-        # Respond with a fake C2 "command" encoded as TXT record
-        # This simulates a real C2 server responding through DNS
-        fake_command = base64.b32encode(b"CMD:noop|SLEEP:30|ID:" + session_id.encode()[:10]).decode().lower()
-
-        if request.q.qtype == QTYPE.TXT:
-            reply.add_answer(RR(
-                request.q.qname,
-                QTYPE.TXT,
-                rdata=TXT(fake_command[:255]),
-                ttl=0,
-            ))
-        elif request.q.qtype == QTYPE.A:
-            # For A queries, respond with our server IP (not sinkhole)
-            reply.add_answer(RR(
-                request.q.qname,
-                QTYPE.A,
-                rdata=A(server_ip if server_ip != "0.0.0.0" else "127.0.0.1"),
-                ttl=0,
-            ))
-        else:
-            # NULL / ANY — respond with TXT
-            reply.add_answer(RR(
-                request.q.qname,
-                QTYPE.TXT,
-                rdata=TXT(fake_command[:255]),
-                ttl=0,
-            ))
-
-        return reply.pack()
+        # Build and return response with our server IP
+        response = _build_dns_response(data, qname_lower, server_ip)
+        if response:
+            log.info("DNS response sent: %d bytes for %s -> %s", len(response), qname_lower, server_ip)
+        return response
 
     except Exception as e:
-        log.error("DNS handler error: %s", e)
-        try:
-            req = DNSRecord.parse(data)
-            rep = req.reply()
-            rep.header.rcode = RCODE.SERVFAIL
-            return rep.pack()
-        except Exception:
-            return b""
+        log.error("DNS handler exception: %s — query hex: %s", e, data[:20].hex())
+        # Return SERVFAIL using raw bytes
+        if len(data) >= 2:
+            return data[:2] + b"\x81\x82" + data[4:12]
+        return b""
 
 
 class UDPDNSServer(asyncio.DatagramProtocol):
     def __init__(self, server_ip: str):
         self.server_ip = server_ip
+        self.transport = None
 
     def connection_made(self, transport):
         self.transport = transport
+        log.info("UDP DNS transport ready")
 
     def datagram_received(self, data: bytes, addr):
+        log.debug("UDP DNS packet from %s:%s (%d bytes)", addr[0], addr[1], len(data))
         response = _handle_query(data, self.server_ip)
-        if response:
+        if response and self.transport:
             self.transport.sendto(response, addr)
-        log.debug("UDP DNS from %s:%s", addr[0], addr[1])
+        elif not response:
+            log.warning("DNS handler returned empty response for query from %s", addr[0])
+
+    def error_received(self, exc):
+        log.error("UDP DNS error: %s", exc)
 
 
 def _free_port_53() -> None:
-    """
-    On Ubuntu, systemd-resolved holds port 53 (127.0.0.53:53).
-    With network_mode: host this conflicts. Stop it so we can bind.
-    """
-    import subprocess
-    try:
-        subprocess.run(["systemctl", "stop", "systemd-resolved"],
-                       capture_output=True, timeout=5)
-        log.info("Stopped systemd-resolved to free port 53")
-    except Exception:
-        pass  # Not Ubuntu or already stopped
+    """Stop systemd-resolved so we can bind port 53."""
+    for unit in ["systemd-resolved", "systemd-resolved-monitor.socket",
+                 "systemd-resolved-varlink.socket"]:
+        try:
+            subprocess.run(["systemctl", "stop", unit],
+                           capture_output=True, timeout=5)
+        except Exception:
+            pass
 
 
 async def start_dns_server(host: str = "0.0.0.0", port: int = DNS_PORT, server_ip: str = ""):
-    if not HAS_DNSLIB:
-        log.warning("dnslib not installed — DNS server disabled")
-        return
+    real_ip = server_ip or _get_public_ip() or "127.0.0.1"
+    log.info("DNS server starting — zone: %s, server_ip: %s", TUNNEL_DOMAIN, real_ip)
 
     _free_port_53()
 
-    real_ip = server_ip or _get_public_ip() or host
     loop = asyncio.get_running_loop()
-
-    # UDP DNS server
     try:
-        transport, _ = await loop.create_datagram_endpoint(
+        transport, protocol = await loop.create_datagram_endpoint(
             lambda: UDPDNSServer(real_ip),
             local_addr=(host, port),
         )
         log.info("DNS tunnel server listening on UDP %s:%s (zone: %s)", host, port, TUNNEL_DOMAIN)
-    except PermissionError:
-        log.error("Cannot bind port 53 — run as root or use: sudo setcap 'cap_net_bind_service=+ep' $(which python3)")
+    except PermissionError as e:
+        log.error("Cannot bind port 53 (permission denied): %s — try running as root", e)
+    except OSError as e:
+        log.error("Cannot bind port 53 (OS error %s): %s — is another process using port 53?", e.errno, e)
     except Exception as e:
         log.error("DNS server failed to start: %s", e)
 
