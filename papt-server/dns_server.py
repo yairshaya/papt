@@ -172,10 +172,26 @@ class UDPDNSServer(asyncio.DatagramProtocol):
         log.debug("UDP DNS from %s:%s", addr[0], addr[1])
 
 
+def _free_port_53() -> None:
+    """
+    On Ubuntu, systemd-resolved holds port 53 (127.0.0.53:53).
+    With network_mode: host this conflicts. Stop it so we can bind.
+    """
+    import subprocess
+    try:
+        subprocess.run(["systemctl", "stop", "systemd-resolved"],
+                       capture_output=True, timeout=5)
+        log.info("Stopped systemd-resolved to free port 53")
+    except Exception:
+        pass  # Not Ubuntu or already stopped
+
+
 async def start_dns_server(host: str = "0.0.0.0", port: int = DNS_PORT, server_ip: str = ""):
     if not HAS_DNSLIB:
         log.warning("dnslib not installed — DNS server disabled")
         return
+
+    _free_port_53()
 
     real_ip = server_ip or _get_public_ip() or host
     loop = asyncio.get_running_loop()

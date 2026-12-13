@@ -238,7 +238,13 @@ async def run_all():
     config_admin = uvicorn.Config(admin_app, host="0.0.0.0", port=9090, log_level="info")
     server_admin = uvicorn.Server(config_admin)
 
-    log.info("Starting PAPT server — C2 on :8081, Admin on :9090, DNS on :53")
+    log.info("=" * 60)
+    log.info("PAPT Server starting")
+    log.info("  C2 HTTP   : http://0.0.0.0:8081")
+    log.info("  Admin API : http://0.0.0.0:9090")
+    log.info("  DNS tunnel: udp/tcp 0.0.0.0:53  (tunnel.papt.shop)")
+    log.info("  Server IP : %s", SERVER_IP or "auto-detect")
+    log.info("=" * 60)
     await asyncio.gather(server_c2.serve(), server_admin.serve())
 
 
