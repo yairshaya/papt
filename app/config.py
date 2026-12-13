@@ -31,8 +31,10 @@ DEFAULTS = {
     # The internet-facing PAPT server at papt.shop
     # Leave as default — only change if you deploy to a different domain
     "papt_server": "papt.shop",
-    "papt_c2_url": "http://papt.shop:8081",    # C2 HTTP on non-standard port
-    "papt_status_url": "http://papt.shop:9090", # Admin/status API
+    "papt_c2_url": "http://papt.shop:8081",    # C2 HTTP — will be blocked by Prisma (this IS the demo)
+    # Status URL uses AWS EC2 hostname — Prisma won't flag this as C2
+    # so the app can still check if attacks arrived even when GP is connected
+    "papt_status_url": "http://ec2-51-16-31-120.il-central-1.compute.amazonaws.com:9090",
 
     # ── Tenant info (display only) ────────────────────────────────────────
     "tenant_name": "",
