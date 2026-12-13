@@ -27,17 +27,57 @@ def _session_id(prefix: str) -> str:
     return prefix + hashlib.md5(str(time.time()).encode()).hexdigest()[:8]
 
 
-def _dns_query(domain: str, timeout: float = 5.0) -> dict:
-    """Synchronous DNS query. Returns ips and error."""
+def _get_ipv4_nameservers() -> list:
+    """
+    Return the system's IPv4 DNS servers.
+    Skips IPv6 addresses (::1 etc.) that GlobalProtect doesn't intercept.
+    When GP is connected, the IPv4 DNS server IS Prisma's resolver.
+    """
     try:
-        socket.setdefaulttimeout(timeout)
-        results = socket.getaddrinfo(domain, None, socket.AF_INET)
-        ips = list({r[4][0] for r in results})
-        return {"ips": ips, "error": None}
-    except socket.gaierror as e:
-        return {"ips": [], "error": str(e)}
-    except Exception as e:
-        return {"ips": [], "error": str(e)}
+        import dns.resolver
+        resolver = dns.resolver.Resolver()
+        ipv4 = [ns for ns in resolver.nameservers if ":" not in str(ns)]
+        if ipv4:
+            return ipv4
+    except Exception:
+        pass
+    # Fallback: use common DNS servers (GP will intercept these when active)
+    return ["8.8.8.8", "1.1.1.1"]
+
+
+def _dns_query(domain: str, timeout: float = 5.0) -> dict:
+    """
+    Send a DNS A query over IPv4 UDP so GlobalProtect can intercept it.
+    Using socket.getaddrinfo can route through ::1 (IPv6 loopback) which
+    bypasses the GP tunnel and Prisma DNS Security entirely.
+    """
+    import dns.message
+    import dns.query as dns_q
+    import dns.name as dns_name
+    import dns.rdatatype
+
+    nameservers = _get_ipv4_nameservers()
+    start = time.monotonic()
+
+    for ns in nameservers:
+        try:
+            qname = dns_name.from_text(domain if domain.endswith(".") else domain + ".")
+            q = dns.message.make_query(qname, dns.rdatatype.A)
+            r = dns_q.udp(q, ns, port=53, timeout=timeout)
+            duration = int((time.monotonic() - start) * 1000)
+
+            ips = []
+            for answer in r.answer:
+                for item in answer:
+                    if hasattr(item, "address"):
+                        ips.append(item.address)
+
+            return {"ips": ips, "error": None, "nameserver": ns, "duration_ms": duration}
+        except Exception as e:
+            continue
+
+    duration = int((time.monotonic() - start) * 1000)
+    return {"ips": [], "error": "All nameservers failed", "duration_ms": duration}
 
 
 async def _check_arrival(runner: TestRunner, session_id: str, since: float):
