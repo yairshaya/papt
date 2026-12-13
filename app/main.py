@@ -95,6 +95,9 @@ class ConfigUpdate(BaseModel):
     sinkhole_ip: str = "72.5.65.111"
     tenant_name: str = ""
     setup_done: bool = False
+    papt_server: str = "papt.shop"
+    papt_c2_url: str = "http://papt.shop:8081"
+    papt_status_url: str = "http://papt.shop:9090"
 
 
 @app.get("/api/config")
