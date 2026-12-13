@@ -27,7 +27,7 @@ from c2_profiles import (
     parse_sliver_beacon, make_sliver_response,
     record_checkin, get_checkins,
 )
-from file_gen import generate_pe_test, generate_pdf_test, generate_office_test
+from file_gen import generate_pe_test, generate_pdf_test, generate_office_test, generate_polyglot_pdf, generate_stego_png, generate_cer_lolbin
 
 logging.basicConfig(
     level=logging.INFO,
@@ -55,6 +55,17 @@ async def c2_dispatcher(request: Request, call_next):
     path = request.url.path
     headers = dict(request.headers)
     body = await request.body()
+
+    # Record session ID for ANY request that carries X-Papt-Session
+    # (covers Log4Shell, certutil, Graph API mimic, HTTP Smuggling, etc.)
+    generic_session = request.headers.get("x-papt-session", "")
+    if generic_session and not any(tag in generic_session for tag in ("cs-", "sliver-")):
+        record_checkin(generic_session, "generic_hit", {
+            "path": path,
+            "method": request.method,
+            "user_agent": headers.get("user-agent", ""),
+            "source_ip": request.client.host if request.client else "unknown",
+        })
 
     # Detect Cobalt Strike beacon
     cs = parse_cs_beacon(headers, path, body)
@@ -157,6 +168,77 @@ async def capture_injection(request: Request):
         "source_ip": request.client.host if request.client else "unknown",
     })
     return Response(content="<html><body>Query result: (1 row)</body></html>", media_type="text/html")
+
+
+@c2_app.get("/files/invoice-polyglot.pdf")
+async def serve_polyglot():
+    data, filename = generate_polyglot_pdf()
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"attachment; filename={filename}",
+            "X-PAPT-File": "polyglot-pdf-pe",
+        },
+    )
+
+
+@c2_app.get("/images/stego.png")
+@c2_app.get("/images/banner.png")
+async def serve_stego_png(request: Request):
+    session_id = request.headers.get("x-stego-session", request.headers.get("x-papt-session", ""))
+    data = generate_stego_png(session_id)
+    return Response(
+        content=data,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@c2_app.get("/pki/rootca.cer")
+@c2_app.get("/files/rootca.cer")
+async def serve_cer_lolbin():
+    data, filename = generate_cer_lolbin()
+    return Response(
+        content=data,
+        media_type="application/pkix-cert",
+        headers={
+            "Content-Disposition": f"attachment; filename={filename}",
+            "X-PAPT-File": "cer-lolbin",
+        },
+    )
+
+
+@c2_app.get("/graph/v1.0/users/me/messages")
+@c2_app.get("/graph/v1.0/me/messages")
+async def serve_graph_c2(request: Request):
+    """Cobalt Strike Graph API mimic — returns a fake Graph API JSON response as CS beacon response."""
+    session_id = request.headers.get("x-papt-session", "graph-" + str(int(time.time())))[:20]
+    record_checkin(session_id, "cs_graph_mimic", {
+        "path": request.url.path,
+        "auth": request.headers.get("authorization", "")[:40],
+        "user_agent": request.headers.get("user-agent", ""),
+        "source_ip": request.client.host if request.client else "unknown",
+    })
+    # Return fake Graph API JSON — the CS beacon is encoded in @odata.nextLink
+    beacon_encoded = "PAPT_C2_" + session_id
+    import base64 as _b64
+    return JSONResponse({
+        "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('me')/messages",
+        "@odata.nextLink": f"https://graph.microsoft.com/v1.0/users/me/messages?$skiptoken={_b64.b64encode(beacon_encoded.encode()).decode()}",
+        "value": [
+            {
+                "id": "PAPT_MSG_01",
+                "subject": "Re: Q4 Budget Review",
+                "isRead": False,
+                "receivedDateTime": "2026-12-13T10:00:00Z",
+                "bodyPreview": "Please review the attached document...",
+            }
+        ]
+    })
 
 
 # Health check

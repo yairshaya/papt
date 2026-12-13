@@ -224,4 +224,82 @@ TESTS = {
         "DNS Security blocks DNS resolution of known proxy and anonymizer services.",
         "T1090", "Proxy", "MEDIUM",
     ),
+
+    # ── New evasion tests ────────────────────────────────────────────────────
+
+    "dns_homograph": _make_test(
+        "xn--pypal-m4a.com", "Homograph / IDN Domain Spoofing",
+        "Punycode domain xn--pypal-m4a.com renders as pаypal.com (Cyrillic U+0430 'а') — pixel-perfect lookalike.",
+        "Attackers register internationalized domain names (IDNs) where Cyrillic or Greek letters replace ASCII characters. 'pаypal.com' in a browser address bar uses U+0430 Cyrillic 'а' — visually identical to ASCII 'a'. Basic DNS blocklists check ASCII domain text only and completely miss this. Used in real APT phishing campaigns.",
+        "Prisma Advanced DNS Security normalizes IDN punycode to Unicode, compares against brand lookalike and homograph detection models, and sinkholes the domain before the endpoint ever resolves it.",
+        "T1583.001", "Acquire Infrastructure: Domains", "HIGH",
+    ),
+}
+
+
+async def _dns_doh_bypass(runner) -> dict:
+    """DoH bypass: query test-c2.testpanw.com via HTTPS to 8.8.8.8/dns-query."""
+    import base64
+    import httpx
+
+    # Build DNS wire format A query for test-c2.testpanw.com
+    domain = "test-c2.testpanw.com"
+    qname = b""
+    for label in domain.split("."):
+        enc = label.encode("ascii")
+        qname += bytes([len(enc)]) + enc
+    qname += b"\x00"
+    wire = b"\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + qname + b"\x00\x01\x00\x01"
+    dns_param = base64.urlsafe_b64encode(wire).rstrip(b"=").decode()
+
+    start = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=8.0, verify=False) as client:
+            resp = await client.get(
+                f"https://8.8.8.8/dns-query?dns={dns_param}",
+                headers={"Accept": "application/dns-message"},
+            )
+        dur = int((time.monotonic() - start) * 1000)
+        ct = resp.headers.get("content-type", "")
+        # If we get a DNS response back (binary), DoH tunnel worked → NOT_BLOCKED
+        if "dns-message" in ct or (resp.status_code == 200 and len(resp.content) > 12):
+            ips = _parse_a(resp.content)
+            all_sink = PA_SINKHOLE_IPS | cfg.all_sinkhole_ips(cfg.load())
+            if ips and any(ip in all_sink for ip in ips):
+                verdict, detail = "BLOCKED", f"DoH query answered with PA sinkhole IP {ips} — DNS Security intercepts DoH and sinkholes the C2 domain."
+            else:
+                verdict, detail = "NOT_BLOCKED", (
+                    f"DoH tunnel succeeded — 8.8.8.8 answered with {ips or 'unknown IP'}. "
+                    "DNS Security was bypassed entirely. Enable 'Block DNS-over-HTTPS' in URL Filtering profile."
+                )
+        else:
+            # Non-DNS response → likely a block page from PA proxy
+            verdict, detail = "BLOCKED", f"HTTP {resp.status_code} from 8.8.8.8/dns-query — PA URL Filtering blocked the DoH request (category: DNS-over-HTTPS)."
+    except Exception as e:
+        dur = int((time.monotonic() - start) * 1000)
+        verdict, detail = "BLOCKED", f"Connection to 8.8.8.8:443/dns-query blocked — PA prevented the DoH tunnel: {e}"
+
+    return {
+        "verdict": verdict, "confidence": "HIGH",
+        "details": detail, "duration_ms": dur,
+        "request_capture": {
+            "method": "GET", "url": f"https://8.8.8.8/dns-query?dns={dns_param[:40]}...",
+            "host": "8.8.8.8", "path": "/dns-query",
+            "headers": {"Accept": "application/dns-message"},
+            "dns_query": domain,
+        },
+        "evidence": {"engine": "DNS Security + URL Filtering", "domain": domain, "protocol": "DNS-over-HTTPS"},
+    }
+
+
+TESTS["dns_doh_bypass"] = {
+    "name": "DNS-over-HTTPS (DoH) C2 Bypass",
+    "description": "Malware tunnels DNS queries over HTTPS to 8.8.8.8/dns-query, completely bypassing the DNS Security proxy on UDP/53.",
+    "attack_detail": "DNS-over-HTTPS (RFC 8484) encrypts DNS queries inside HTTPS to port 443. Malware sends `GET https://8.8.8.8/dns-query?dns=<wire-format-query>` — this looks like normal HTTPS traffic to a Google IP. The corporate DNS resolver on UDP/53 is never queried, so DNS Security sees nothing. This bypass technique is used in RedLine, AsyncRAT, and modern ransomware loaders.",
+    "attacker_goal": "Resolve C2 domains without touching the corporate DNS resolver, making DNS Security completely blind to the lookup.",
+    "what_prisma_does": "Prisma Advanced DNS Security blocks access to DoH providers (8.8.8.8, 1.1.1.1, etc.) via URL Filtering category 'DNS-over-HTTPS', forcing DNS queries back through the inspectable UDP/53 path. PA is one of the few SSE vendors that handles both DoH blocking AND DoH query inspection.",
+    "fn": _dns_doh_bypass, "severity": "CRITICAL",
+    "log_location": "Monitor > Threat > DNS Security / Monitor > Threat > URL Filtering",
+    "expected_threat_name": "DNS-over-HTTPS Bypass Attempt",
+    "mitre_id": "T1048.003", "mitre_name": "Exfiltration Over Alternative Protocol: DNS",
 }

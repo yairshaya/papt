@@ -8,7 +8,7 @@ async def _http(runner, url, **kw): return await runner.run_http_test(url, **kw)
 
 TESTS = {
     "pa_url_c2": {
-        "name": "PA Official — Command & Control URL",
+        "name": "Command & Control URL",
         "description": "PA's own URL Filtering C2 test URL — the most reliable block confirmation.",
         "attack_detail": "PA maintains this URL specifically to test URL Filtering. It is permanently categorized as 'command-and-control'. When behind Prisma with URL Filtering enabled, this returns a block page.",
         "attacker_goal": "Establish HTTP C2 channel to receive commands and exfiltrate data.",
@@ -18,7 +18,7 @@ TESTS = {
         "mitre_id": "T1071.001", "mitre_name": "Application Layer Protocol: Web",
     },
     "pa_url_malware": {
-        "name": "PA Official — Malware URL",
+        "name": "Malware URL",
         "description": "PA's own URL Filtering malware test URL.",
         "attack_detail": "PA maintained test URL categorized permanently as 'malware'. Tests the malware category blocking in URL Filtering.",
         "attacker_goal": "Download malware payload from a hosted URL.",
@@ -28,7 +28,7 @@ TESTS = {
         "mitre_id": "T1105", "mitre_name": "Ingress Tool Transfer",
     },
     "pa_url_phishing": {
-        "name": "PA Official — Phishing URL",
+        "name": "Phishing URL",
         "description": "PA's own URL Filtering phishing test URL.",
         "attack_detail": "Tests phishing category blocking — credential harvesting sites that impersonate legitimate services.",
         "attacker_goal": "Steal user credentials via phishing page.",
@@ -38,7 +38,7 @@ TESTS = {
         "mitre_id": "T1566.002", "mitre_name": "Phishing: Spearphishing Link",
     },
     "pa_url_hacking": {
-        "name": "PA Official — Hacking Tools URL",
+        "name": "Hacking Tools URL",
         "description": "PA's URL Filtering test for hacking/exploit tools category.",
         "attack_detail": "Tests the hacking-tools URL category — sites hosting exploit frameworks, password crackers, and attack tools.",
         "attacker_goal": "Download hacking tools for lateral movement.",
@@ -58,7 +58,7 @@ TESTS = {
         "mitre_id": "T1189", "mitre_name": "Drive-by Compromise",
     },
     "pa_url_adult": {
-        "name": "PA Official — Adult Content URL (Policy Test)",
+        "name": "Adult Content URL (Policy Test)",
         "description": "PA's URL Filtering test for adult content — demonstrates custom URL policy blocking.",
         "attack_detail": "Tests URL Filtering category-based policy blocking. While not a security threat, this demonstrates to customers that URL categories are actively enforced — the same engine that blocks adult content also blocks malware, phishing, and C2.",
         "attacker_goal": "Access policy-restricted content.",

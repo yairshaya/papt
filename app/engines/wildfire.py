@@ -7,7 +7,7 @@ LOG = "Monitor > Threat > WildFire Submissions"
 
 TESTS = {
     "wildfire_pe_official": {
-        "name": "PA Official — WildFire PE Test File",
+        "name": "WildFire PE Test File",
         "description": "PA's official WildFire PE test file — guaranteed WildFire verdict.",
         "attack_detail": "PA maintains this PE file specifically for WildFire testing. It triggers a MALWARE verdict in the sandbox via dynamic analysis. Every download through Prisma is submitted to WildFire and blocked.",
         "attacker_goal": "Deliver a malicious Windows executable via download.",
@@ -75,5 +75,28 @@ TESTS = {
         "fn": lambda r: r.run_http_test("http://www.eicar.org/download/eicarcom2.zip", timeout=15.0),
         "severity": "MEDIUM", "log_location": LOG, "expected_threat_name": "EICAR-Test-File (ZIP-in-ZIP)",
         "mitre_id": "T1027", "mitre_name": "Obfuscated Files or Information",
+    },
+
+    # ── Zero-day / evasion WildFire tests ────────────────────────────────────
+
+    "wildfire_polyglot": {
+        "name": "Polyglot File — PDF + EXE (Zero-Day Format)",
+        "description": "A single file that is simultaneously a valid PDF and a valid Windows PE — every hash-based AV is bypassed because the file is always newly generated.",
+        "attack_detail": "A polyglot file is crafted to satisfy two file format parsers simultaneously: Adobe Reader parses it as a valid PDF (showing an invoice). Windows processes it as a valid PE/MZ executable (runs shellcode). The file passes .pdf extension checks, PDF magic byte `%PDF-` validation, and content-type inspection. Hash-based AV products show BENIGN (new file, no hash). Only sandbox detonation with multi-format analysis reveals the dual nature. This technique was used in Operation ShadowHammer (ASUS supply chain attack) and multiple APT campaigns.",
+        "attacker_goal": "Deliver a malicious executable disguised as a PDF invoice — bypasses extension filtering, magic byte validation, and all hash-based detection. Zero AV signatures will ever match a freshly generated polyglot.",
+        "what_prisma_does": "WildFire performs multi-format file analysis — it detonates the file as both a PDF (opens in PDF sandbox, checks for JavaScript/actions) and extracts embedded PE structure. Behavioral sandbox catches both the PDF exploit and the PE execution. PA is explicitly trained on polyglot evasion.",
+        "fn": lambda r: r.run_http_test(f"http://{cfg.load().get('papt_server','papt.shop')}:8081/files/invoice-polyglot.pdf", timeout=20.0),
+        "severity": "CRITICAL", "log_location": LOG, "expected_threat_name": "WildFire: Polyglot PDF/PE",
+        "mitre_id": "T1027.001", "mitre_name": "Obfuscated Files or Information: Binary Padding",
+    },
+    "wildfire_steganography": {
+        "name": "Steganographic PNG C2 — Command in Image Pixels",
+        "description": "C2 commands hidden in LSB of PNG image pixels — the image looks like a logo but contains malicious instructions invisible to any URL/domain inspection.",
+        "attack_detail": "Steganographic C2: malware periodically GETs a PNG image (looks like a corporate logo or banner). Commands are encoded in the least significant bits of the red channel pixels — `0xFC` vs `0xFD` is visually imperceptible but encodes a full byte. No domain reputation check, no URL category, no content signature can flag a valid PNG served from a CDN. Only statistical pixel analysis reveals the encoding. This technique has been used by APT29, Turla, and multiple commercial implants including HAMMERTOSS.",
+        "attacker_goal": "Issue commands to malware via GET requests for image files — no suspicious domains, no detectable payload, no network anomalies beyond a periodic PNG download.",
+        "what_prisma_does": "WildFire performs content-level analysis of images including statistical pixel distribution anomaly detection. Advanced ATP detects the periodic C2 behavioral pattern (regular GET for the same resource at beacon intervals).",
+        "fn": lambda r: r.run_http_test(f"http://{cfg.load().get('papt_server','papt.shop')}:8081/images/stego.png", timeout=15.0),
+        "severity": "HIGH", "log_location": LOG, "expected_threat_name": "WildFire: Steganographic C2 Channel",
+        "mitre_id": "T1001.002", "mitre_name": "Data Obfuscation: Steganography",
     },
 }
