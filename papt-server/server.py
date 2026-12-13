@@ -234,11 +234,11 @@ async def run_all():
     config_c2 = uvicorn.Config(c2_app, host="0.0.0.0", port=8081, log_level="info")
     server_c2 = uvicorn.Server(config_c2)
 
-    # Admin API on port 8080
-    config_admin = uvicorn.Config(admin_app, host="0.0.0.0", port=8080, log_level="info")
+    # Admin API on port 9090 (8080 may be taken by other services)
+    config_admin = uvicorn.Config(admin_app, host="0.0.0.0", port=9090, log_level="info")
     server_admin = uvicorn.Server(config_admin)
 
-    log.info("Starting PAPT server — C2 on :8081, Admin on :8080, DNS on :53")
+    log.info("Starting PAPT server — C2 on :8081, Admin on :9090, DNS on :53")
     await asyncio.gather(server_c2.serve(), server_admin.serve())
 
 

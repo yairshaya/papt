@@ -618,6 +618,27 @@ function updateSummary() {
   }
 }
 
+// ── PAPT server connection check ─────────────────────────────────────────────
+
+async function checkPaptServer() {
+  const el = document.getElementById("paptServerStatus");
+  if (!el) return;
+  try {
+    // Use backend proxy to avoid CORS — backend talks to papt.shop:8080 server-side
+    const data = await fetch("/api/papt-server-status").then(r => r.json());
+    if (data.reachable) {
+      el.innerHTML = `<span style="color:var(--blocked)">✅ ${data.server} connected</span>`
+        + ` · C2 checkins: <strong>${data.total_c2_checkins||0}</strong>`
+        + ` · DNS events: <strong>${data.total_dns_events||0}</strong>`;
+    } else {
+      el.innerHTML = `<span style="color:var(--running)">⚠️ ${data.server} not reachable — deploy papt-server on AWS first</span>`;
+    }
+  } catch {
+    el.innerHTML = `<span style="color:var(--running)">⚠️ Could not reach papt.shop</span>`;
+  }
+}
+
 // ── Boot ─────────────────────────────────────────────────────────────────────
 checkPrismaStatus();
+checkPaptServer();
 init();

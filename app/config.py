@@ -32,7 +32,7 @@ DEFAULTS = {
     # Leave as default — only change if you deploy to a different domain
     "papt_server": "papt.shop",
     "papt_c2_url": "http://papt.shop:8081",    # C2 HTTP on non-standard port
-    "papt_status_url": "http://papt.shop:8080", # Admin/status API
+    "papt_status_url": "http://papt.shop:9090", # Admin/status API
 
     # ── Tenant info (display only) ────────────────────────────────────────
     "tenant_name": "",

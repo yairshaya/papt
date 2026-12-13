@@ -312,6 +312,21 @@ async def run_engine_stream(engine_id: str):
     )
 
 
+@app.get("/api/papt-server-status")
+async def papt_server_status():
+    """Proxy check to the remote PAPT server — avoids browser CORS issues."""
+    config = cfg.load()
+    status_url = config.get("papt_status_url", "http://papt.shop:8080")
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{status_url}/api/status")
+            data = r.json()
+            return {"reachable": True, "server": config.get("papt_server", "papt.shop"), **data}
+    except Exception as e:
+        return {"reachable": False, "server": config.get("papt_server", "papt.shop"), "error": str(e)[:100]}
+
+
 @app.get("/api/health")
 async def health():
     return {"status": "ok", "version": "2.0.0", "engines": list(ENGINE_REGISTRY.keys())}
