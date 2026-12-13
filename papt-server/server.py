@@ -59,8 +59,10 @@ async def c2_dispatcher(request: Request, call_next):
     # Detect Cobalt Strike beacon
     cs = parse_cs_beacon(headers, path, body)
     if cs:
-        record_checkin(cs["session_id"], "cobalt_strike", cs)
-        resp = make_cs_response(cs["session_id"])
+        # Prefer the PAPT session header — it matches what _check_arrival queries for
+        session_id = request.headers.get("x-papt-session", cs["session_id"])[:20]
+        record_checkin(session_id, "cobalt_strike", {**cs, "session_id": session_id})
+        resp = make_cs_response(session_id)
         return Response(
             content=resp["body"],
             status_code=resp["status_code"],
@@ -70,8 +72,10 @@ async def c2_dispatcher(request: Request, call_next):
     # Detect Sliver beacon
     sliver = parse_sliver_beacon(headers, path, body)
     if sliver:
-        session_id = headers.get("x-session-id", "sliver-" + str(int(time.time())))[:20]
-        record_checkin(session_id, "sliver", sliver)
+        # Use PAPT session header as primary key
+        session_id = request.headers.get("x-papt-session",
+                       headers.get("x-session-id", "sliver-" + str(int(time.time()))))[:20]
+        record_checkin(session_id, "sliver", {**sliver, "session_id": session_id})
         resp = make_sliver_response(session_id)
         return Response(
             content=resp["body"],
