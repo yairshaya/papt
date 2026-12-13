@@ -25,27 +25,25 @@ def _session_id(prefix: str) -> str:
 async def _check_arrival(runner: TestRunner, session_id: str, since: float):
     """
     Ask PAPT server if traffic from this session arrived.
+    Uses raw HTTP (bypasses the security inspector — this is an API call, not an attack).
     Returns:
       True  = arrived (NOT blocked by Prisma)
       False = confirmed not arrived (BLOCKED by Prisma)
       None  = server unreachable (return UNKNOWN — do NOT assume BLOCKED)
     """
     import json as _j
+    import httpx
     status_url = cfg.load().get("papt_status_url", "http://papt.shop:9090")
-    result = await runner.run_http_test(
-        f"{status_url}/api/check/{session_id}?since={since}",
-        timeout=8.0,
-    )
-    body = result.get("response_html") or ""
-    if not body or result.get("verdict") in ("UNKNOWN", "ERROR"):
-        return None  # server unreachable — cannot determine
     try:
-        data = _j.loads(body)
-        if "arrived" in data:
-            return bool(data["arrived"])
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.get(f"{status_url}/api/check/{session_id}?since={since}")
+            if r.status_code == 200:
+                data = r.json()
+                if "arrived" in data:
+                    return bool(data["arrived"])
+        return None
     except Exception:
-        pass
-    return None
+        return None  # server unreachable — do NOT return False (would mean BLOCKED)
 
 
 def _apply_arrival(result: dict, arrived, session_id: str, blocked_msg: str, not_blocked_msg: str) -> dict:

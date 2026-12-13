@@ -145,7 +145,7 @@ async def capture_exfil(request: Request):
 async def capture_injection(request: Request):
     params = dict(request.query_params)
     body = (await request.body()).decode("utf-8", errors="replace")[:500]
-    session_id = "ips-" + request.headers.get("x-papt-session", str(int(time.time())))[:12]
+    session_id = request.headers.get("x-papt-session", str(int(time.time())))[:20]
     record_checkin(session_id, "injection", {
         "params": str(params)[:300],
         "body": body,

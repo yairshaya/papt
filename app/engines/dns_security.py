@@ -40,24 +40,20 @@ def _dns_query(domain: str, timeout: float = 5.0) -> dict:
         return {"ips": [], "error": str(e)}
 
 
-async def _check_arrival(runner: TestRunner, session_id: str, since: float) -> bool:
-    """Ask the PAPT server if DNS tunnel traffic from this session arrived."""
-    import json
+async def _check_arrival(runner: TestRunner, session_id: str, since: float):
+    """Raw HTTP check — bypasses security inspector to avoid misclassification of JSON."""
+    import httpx
     status_url = cfg.load().get("papt_status_url", "http://papt.shop:9090")
-    result = await runner.run_http_test(
-        f"{status_url}/api/check/{session_id}?since={since}",
-        timeout=8.0,
-    )
-    body = result.get("response_html") or ""
-    if not body or result.get("verdict") in ("UNKNOWN", "ERROR"):
-        return None  # server unreachable
     try:
-        data = json.loads(body)
-        if "arrived" in data:
-            return bool(data["arrived"])
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.get(f"{status_url}/api/check/{session_id}?since={since}")
+            if r.status_code == 200:
+                data = r.json()
+                if "arrived" in data:
+                    return bool(data["arrived"])
+        return None
     except Exception:
-        pass
-    return None
+        return None
 
 
 async def dns_tunnel_real(runner: TestRunner) -> dict:
