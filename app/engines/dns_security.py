@@ -4,7 +4,7 @@ Advanced DNS Security engine tests — REAL DNS tunneling to tunnel.papt.shop.
 The tunnel.papt.shop zone is delegated to the PAPT server.
 Real base32-encoded DNS queries simulate iodine-protocol tunneling.
 
-Result verification via /api/check/{session_id} on papt.shop:8080:
+Result verification via /api/check/{session_id} on papt.shop:9090:
   arrived=false → DNS Security BLOCKED the tunnel (behavioral pattern detected)
   arrived=true  → NOT BLOCKED (DNS Security missed the tunneling pattern)
 """
@@ -43,16 +43,21 @@ def _dns_query(domain: str, timeout: float = 5.0) -> dict:
 async def _check_arrival(runner: TestRunner, session_id: str, since: float) -> bool:
     """Ask the PAPT server if DNS tunnel traffic from this session arrived."""
     import json
-    status_url = cfg.load().get("papt_status_url", "http://papt.shop:8080")
+    status_url = cfg.load().get("papt_status_url", "http://papt.shop:9090")
     result = await runner.run_http_test(
         f"{status_url}/api/check/{session_id}?since={since}",
         timeout=8.0,
     )
+    body = result.get("response_html") or ""
+    if not body or result.get("verdict") in ("UNKNOWN", "ERROR"):
+        return None  # server unreachable
     try:
-        data = json.loads(result.get("response_html") or "{}")
-        return data.get("arrived", False)
+        data = json.loads(body)
+        if "arrived" in data:
+            return bool(data["arrived"])
     except Exception:
-        return False
+        pass
+    return None
 
 
 async def dns_tunnel_real(runner: TestRunner) -> dict:
@@ -153,7 +158,7 @@ async def dns_c2_lookup(runner: TestRunner) -> dict:
     return await runner.run_dns_test(
         "malware.wicar.org",
         also_fetch_http=True,
-        http_path="/data/ms11_050_xss.html",
+        http_path="/",
     )
 
 
