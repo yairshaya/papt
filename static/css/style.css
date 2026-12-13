@@ -778,8 +778,12 @@ body {
 .footer-version {
   font-size: 11px;
   color: var(--text-muted);
-  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
+.footer-sep { color: var(--border-2); }
 
 /* ── RESPONSIVE ──────────────────────────────────────────── */
 @media (max-width: 900px) {
