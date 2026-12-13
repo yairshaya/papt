@@ -245,17 +245,17 @@ document.getElementById("btnRunAll").addEventListener("click", async () => {
 
 // ── Result modal ─────────────────────────────────────────────────────────────
 
-// Tab switching inside the RESULT modal (scoped to #responseModal only)
+// Tab switching inside the RESULT modal
 document.getElementById("responseModal").addEventListener("click", (e) => {
-  const btn = e.target.closest(".tab[data-tab]");
+  const btn = e.target.closest(".modal-tab[data-tab]");
   if (!btn) return;
   const modal = document.getElementById("responseModal");
-  modal.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+  modal.querySelectorAll(".modal-tab").forEach(b => b.classList.remove("active"));
   modal.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
   btn.classList.add("active");
   const panel = modal.querySelector(`#tab-${btn.dataset.tab}`);
   if (panel) panel.classList.remove("hidden");
-  e.stopPropagation(); // prevent modal-close handler
+  e.stopPropagation();
 });
 
 function esc(s) { return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
@@ -470,9 +470,9 @@ function showResult(testId) {
     </div>` : ""}
   `;
 
-  // Reset to first tab
-  document.querySelectorAll(".modal .tab").forEach((b,i) => b.classList.toggle("active",i===0));
-  document.querySelectorAll(".modal .tab-panel").forEach((p,i) => p.classList.toggle("hidden",i!==0));
+  // Reset to first tab (Attack Brief)
+  document.querySelectorAll("#responseModal .modal-tab").forEach((b,i) => b.classList.toggle("active",i===0));
+  document.querySelectorAll("#responseModal .tab-panel").forEach((p,i) => p.classList.toggle("hidden",i!==0));
   document.getElementById("responseModal").style.display = "flex";
 }
 
