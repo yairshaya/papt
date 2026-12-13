@@ -245,14 +245,17 @@ document.getElementById("btnRunAll").addEventListener("click", async () => {
 
 // ── Result modal ─────────────────────────────────────────────────────────────
 
-// Tab switching inside the modal
-document.querySelectorAll(".modal .tab").forEach(btn => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".modal .tab").forEach(b => b.classList.remove("active"));
-    document.querySelectorAll(".modal .tab-panel").forEach(p => p.classList.add("hidden"));
-    btn.classList.add("active");
-    document.getElementById(`tab-${btn.dataset.tab}`).classList.remove("hidden");
-  });
+// Tab switching inside the RESULT modal (scoped to #responseModal only)
+document.getElementById("responseModal").addEventListener("click", (e) => {
+  const btn = e.target.closest(".tab[data-tab]");
+  if (!btn) return;
+  const modal = document.getElementById("responseModal");
+  modal.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+  modal.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+  btn.classList.add("active");
+  const panel = modal.querySelector(`#tab-${btn.dataset.tab}`);
+  if (panel) panel.classList.remove("hidden");
+  e.stopPropagation(); // prevent modal-close handler
 });
 
 function esc(s) { return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
@@ -262,8 +265,16 @@ function renderTrafficView(data) {
   const statusColor = data.status === "BLOCKED" ? "blocked" : data.status === "NOT_BLOCKED" ? "not-blocked" : "unknown";
   const statusIcon = data.status === "BLOCKED" ? "🛑 BLOCKED by Prisma" : data.status === "NOT_BLOCKED" ? "⚠️ NOT BLOCKED" : "⚪ UNKNOWN";
 
+  // Full URL reconstruction
+  const fullUrl = req.url || (req.host ? `http://${req.host}${req.path||"/"}` : "");
+  const resolvedIps = data.resolved_ips?.length ? data.resolved_ips.join(", ") : (req.resolved_ips?.length ? req.resolved_ips.join(", ") : "");
+
   // Build request section
   let reqLines = "";
+  // Show full URL prominently first
+  if (fullUrl) reqLines += `<span class="tc-muted">▶ Full URL:</span> <span class="tc-url" style="font-size:13px;font-weight:700">${esc(fullUrl)}</span>\n`;
+  if (resolvedIps) reqLines += `<span class="tc-muted">▶ Server IP:</span> <span class="tc-url">${esc(resolvedIps)}</span>\n`;
+  reqLines += `\n`;
   reqLines += `<span class="tc-key">${esc(req.method||"GET")}</span> <span class="tc-url">${esc(req.path||"/")}</span> <span class="tc-muted">HTTP/1.1</span>\n`;
   reqLines += `<span class="tc-key">Host:</span> <span class="tc-url">${esc(req.host||req.url||"")}</span>\n`;
   for (const [k, v] of Object.entries(req.headers||{})) {
@@ -388,11 +399,19 @@ function showResult(testId) {
       <h4>✅ What Prisma Access Does To Stop It</h4>
       <p>${esc(data.what_prisma_does)}</p>
     </div>` : ""}
-    ${data.mitre_id ? `
+    ${data.mitre_id ? (() => {
+      // Build MITRE ATT&CK URL: T1071.004 → /techniques/T1071/004/
+      const parts = data.mitre_id.replace("T","").split(".");
+      const mitreUrl = parts.length > 1
+        ? `https://attack.mitre.org/techniques/T${parts[0]}/${parts[1].padStart(3,"0")}/`
+        : `https://attack.mitre.org/techniques/${data.mitre_id}/`;
+      return `
     <div class="brief-mitre">
-      <span class="mitre-pill">${esc(data.mitre_id)}</span>
+      <a href="${mitreUrl}" target="_blank" rel="noopener" class="mitre-pill" style="text-decoration:none" title="View on MITRE ATT&amp;CK">${esc(data.mitre_id)} ↗</a>
       <span style="font-size:13px">${esc(data.mitre_name||"")}</span>
-    </div>` : ""}
+      <a href="${mitreUrl}" target="_blank" rel="noopener" style="font-size:11px;color:var(--dim);margin-left:auto" title="Open MITRE ATT&amp;CK">mitre.org ↗</a>
+    </div>`;
+    })() : ""}
     <div style="font-size:12px;color:var(--text-muted);margin-top:4px">${esc(data.details||"")}</div>
   `;
 

@@ -137,7 +137,7 @@ def _make_test(domain: str, label: str, description: str, attack_detail: str,
                              "nameserver": ns, "category": label},
                 "duration_ms": r["dur"]}
     return {
-        "name": f"PA Official — {label}",
+        "name": f"{label}",
         "description": description,
         "attack_detail": attack_detail,
         "what_prisma_does": what_prisma_does,
@@ -155,14 +155,14 @@ def _make_test(domain: str, label: str, description: str, attack_detail: str,
 
 TESTS = {
     "dns_c2": _make_test(
-        "test-c2.testpanw.com", "C2 (Command & Control)",
+        "test-c2.testpanw.com", "C2 Domain Lookup",
         "PA official C2 DNS test domain — permanently categorized as C2.",
         "Malware calls home via DNS to receive commands and exfiltrate data. This domain simulates a C2 server registered in PA DNS Security feeds.",
         "DNS Security blocks DNS resolution of known C2 domains, cutting the malware's communication channel.",
         "T1071.004", "Application Layer Protocol: DNS", "CRITICAL",
     ),
     "dns_tunneling": _make_test(
-        "test-dnstun.testpanw.com", "DNS Tunneling",
+        "test-dnstun.testpanw.com", "DNS Data Tunneling",
         "PA official DNS tunneling test domain — triggers DNS Security tunneling detection.",
         "DNS tunneling encodes data in DNS queries to bypass firewalls. Tools like iodine and dnscat2 use this. This domain is maintained by PA to test DNS tunneling detection.",
         "Advanced DNS Security detects DNS tunneling by analyzing query patterns and encoded subdomains.",
