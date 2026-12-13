@@ -27,10 +27,16 @@
         </div>
       </div>
       <div class="header-controls">
+        <div class="session-chip" id="sessionChip" style="display:none">
+          <span class="session-chip-icon">🏢</span>
+          <span class="session-chip-name" id="sessionChipName"></span>
+          <button class="session-chip-new" id="btnNewSession" title="Start a new session">↺ New</button>
+        </div>
         <div class="global-score" id="globalScore">
           <div class="score-label">Security Score</div>
           <div class="score-value" id="scoreValue">—</div>
         </div>
+        <button class="btn-report" id="btnReport" style="display:none" title="Generate executive report">📊 Report</button>
         <button class="btn-settings" id="btnSettings" title="Configure PAPT">⚙️</button>
         <button class="btn-run-all" id="btnRunAll">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -190,6 +196,65 @@
       </div>
     </div>
   </footer>
+
+  <!-- Session Lobby -->
+  <div class="lobby-overlay" id="lobbyOverlay" style="display:none">
+    <div class="lobby-card">
+      <div class="lobby-brand">
+        <svg width="40" height="40" viewBox="0 0 36 36" fill="none">
+          <circle cx="18" cy="18" r="18" fill="#00C1D4" opacity="0.15"/>
+          <path d="M18 6C11.373 6 6 11.373 6 18C6 24.627 11.373 30 18 30C24.627 30 30 24.627 30 18C30 11.373 24.627 6 18 6Z" fill="#00C1D4" opacity="0.3"/>
+          <path d="M18 10C13.582 10 10 13.582 10 18C10 22.418 13.582 26 18 26C22.418 26 26 22.418 26 18C26 13.582 22.418 10 18 10Z" fill="#00C1D4"/>
+          <path d="M15 15L21 18L15 21V15Z" fill="#003366"/>
+        </svg>
+        <div>
+          <span class="brand-prisma">Prisma</span>
+          <span class="brand-sase">SASE</span>
+          <span style="color:var(--dim);margin:0 6px">|</span>
+          <span class="brand-papt">CDSS Security Validation</span>
+        </div>
+      </div>
+      <div class="lobby-title">New Security Assessment Session</div>
+      <div class="lobby-subtitle">Enter session details — all test results will be saved under this session and included in the executive report.</div>
+      <div class="lobby-form">
+        <div class="lobby-field">
+          <label for="lobbyCustomer">Customer / Organization <span class="lobby-required">*</span></label>
+          <input id="lobbyCustomer" type="text" placeholder="e.g. Acme Corp" autocomplete="organization" spellcheck="false">
+        </div>
+        <div class="lobby-row">
+          <div class="lobby-field">
+            <label for="lobbyTester">Tester Name</label>
+            <input id="lobbyTester" type="text" value="Yair Shaya">
+          </div>
+          <div class="lobby-field">
+            <label for="lobbyLabel">Session Label <span style="color:var(--text-muted);font-weight:400">(optional)</span></label>
+            <input id="lobbyLabel" type="text" placeholder="e.g. POV Demo — Q4 2026">
+          </div>
+        </div>
+        <div class="lobby-error" id="lobbyError"></div>
+        <button class="lobby-start" id="lobbyStartBtn">Start Testing</button>
+      </div>
+      <div class="lobby-disclaimer">Personal tool by <strong>Yair Shaya</strong>, Palo Alto Networks SE — not an official Palo Alto Networks product.</div>
+    </div>
+  </div>
+
+  <!-- Executive Report Overlay -->
+  <div class="report-overlay" id="reportOverlay" style="display:none">
+    <div class="report-toolbar no-print">
+      <div class="report-toolbar-left">
+        <span style="font-weight:600;color:var(--cyan)">📊 Executive Report</span>
+        <span class="report-toolbar-sep">·</span>
+        <span id="reportToolbarMeta" style="color:var(--text-muted);font-size:13px"></span>
+      </div>
+      <div class="report-toolbar-right">
+        <button class="report-btn-print" onclick="window.print()">🖨️ Print / Save PDF</button>
+        <button class="report-btn-close" id="reportClose">✕ Close</button>
+      </div>
+    </div>
+    <div class="report-scroll">
+      <div class="report-doc" id="reportDoc"></div>
+    </div>
+  </div>
 
   <script src="/static/js/app.js"></script>
 </body>

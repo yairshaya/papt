@@ -4,6 +4,88 @@
 const API = "";  // same origin
 let catalog = {};
 
+// ── Session state ─────────────────────────────────────────────────────────────
+let session = { customer: "", tester: "Yair Shaya", label: "", startTime: null };
+
+function _saveSession() {
+  localStorage.setItem("papt_session", JSON.stringify({
+    ...session, startTime: session.startTime ? session.startTime.toISOString() : null
+  }));
+}
+
+function _updateSessionChip() {
+  const chip = document.getElementById("sessionChip");
+  const name = document.getElementById("sessionChipName");
+  if (session.customer) {
+    chip.style.display = "flex";
+    name.textContent = session.customer + (session.label ? " — " + session.label : "");
+  } else {
+    chip.style.display = "none";
+  }
+}
+
+function initSession() {
+  // Auto-fill lobby date in label placeholder
+  const lbl = document.getElementById("lobbyLabel");
+  if (lbl) lbl.placeholder = `e.g. POV Demo — ${new Date().toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"})}`;
+
+  const saved = localStorage.getItem("papt_session");
+  if (saved) {
+    try {
+      const s = JSON.parse(saved);
+      if (s.customer) {
+        session.customer = s.customer;
+        session.tester = s.tester || "Yair Shaya";
+        session.label = s.label || "";
+        session.startTime = s.startTime ? new Date(s.startTime) : new Date();
+        _updateSessionChip();
+        // Restore persisted results
+        const sr = localStorage.getItem("papt_results");
+        if (sr) { try { results = JSON.parse(sr); } catch {} }
+        init();
+        return;
+      }
+    } catch {}
+  }
+  document.getElementById("lobbyOverlay").style.display = "flex";
+  setTimeout(() => document.getElementById("lobbyCustomer").focus(), 100);
+}
+
+function startSession() {
+  const customer = document.getElementById("lobbyCustomer").value.trim();
+  const errEl = document.getElementById("lobbyError");
+  if (!customer) { errEl.textContent = "Please enter a customer or organization name."; return; }
+  errEl.textContent = "";
+  session.customer = customer;
+  session.tester = document.getElementById("lobbyTester").value.trim() || "Yair Shaya";
+  session.label = document.getElementById("lobbyLabel").value.trim();
+  session.startTime = new Date();
+  _saveSession();
+  _updateSessionChip();
+  document.getElementById("lobbyOverlay").style.display = "none";
+  init();
+}
+
+function newSession() {
+  if (Object.keys(results).length > 0) {
+    if (!confirm("Start a new session? Current results will be cleared.")) return;
+  }
+  results = {};
+  localStorage.removeItem("papt_session");
+  localStorage.removeItem("papt_results");
+  session = { customer: "", tester: "Yair Shaya", label: "", startTime: null };
+  _updateSessionChip();
+  document.getElementById("btnReport").style.display = "none";
+  document.getElementById("lobbyCustomer").value = "";
+  document.getElementById("lobbyTester").value = "Yair Shaya";
+  document.getElementById("lobbyLabel").value = "";
+  document.getElementById("lobbyError").textContent = "";
+  document.getElementById("lobbyOverlay").style.display = "flex";
+  setTimeout(() => document.getElementById("lobbyCustomer").focus(), 100);
+  renderEngines();
+  updateSummary();
+}
+
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     method: opts.method || "GET",
@@ -174,10 +256,13 @@ async function runSingleTest(engineId, testId) {
 
 function handleTestResult(data) {
   if (!data.test_id) return;
+  data._ts = Date.now();
   results[data.test_id] = data;
   setTestStatus(data.test_id, data.status, data.duration_ms);
   running.delete(data.test_id);
   updateSummary();
+  // Persist results to localStorage
+  try { localStorage.setItem("papt_results", JSON.stringify(results)); } catch {}
 }
 
 function setTestStatus(testId, status, durationMs) {
@@ -635,6 +720,10 @@ function updateSummary() {
     scoreEl.textContent = "—";
     scoreEl.style.color = "var(--cyan)";
   }
+  // Show Report button once we have at least some completed results
+  const doneCount = Object.values(results).filter(r => r.status && r.status !== "RUNNING").length;
+  const btnRpt = document.getElementById("btnReport");
+  if (btnRpt) btnRpt.style.display = doneCount >= 1 ? "flex" : "none";
 }
 
 // ── PAPT server connection check ─────────────────────────────────────────────
@@ -665,8 +754,242 @@ async function checkPaptServer() {
   }
 }
 
+// ── Report generation ─────────────────────────────────────────────────────────
+
+function generateReport() {
+  const doc = document.getElementById("reportDoc");
+  const now = new Date();
+  const dateStr = now.toLocaleDateString("en-GB", { weekday:"long", year:"numeric", month:"long", day:"numeric" });
+  const timeStr = now.toLocaleTimeString("en-GB", { hour:"2-digit", minute:"2-digit" });
+
+  // Gather stats
+  const allResults = Object.values(results);
+  const done = allResults.filter(r => r.status && r.status !== "RUNNING");
+  const blocked = done.filter(r => r.status === "BLOCKED");
+  const likelyBlocked = done.filter(r => r.status === "LIKELY_BLOCKED");
+  const notBlocked = done.filter(r => r.status === "NOT_BLOCKED");
+  const unknown = done.filter(r => r.status === "UNKNOWN" || r.status === "ERROR");
+  const totalDone = done.length;
+  const pct = totalDone > 0 ? Math.round(((blocked.length + likelyBlocked.length * 0.5) / totalDone) * 100) : 0;
+  const scoreColor = pct >= 90 ? "#22C55E" : pct >= 60 ? "#F59E0B" : "#EF4444";
+
+  // Per-engine stats
+  const engineRows = Object.entries(catalog).map(([eid, eng]) => {
+    const tests = eng.tests;
+    const ran = tests.filter(t => results[t.id] && results[t.id].status !== "RUNNING");
+    const bl  = ran.filter(t => results[t.id].status === "BLOCKED");
+    const lb  = ran.filter(t => results[t.id].status === "LIKELY_BLOCKED");
+    const nb  = ran.filter(t => results[t.id].status === "NOT_BLOCKED");
+    const epct = ran.length > 0 ? Math.round(((bl.length + lb.length*0.5)/ran.length)*100) : null;
+    const ec = epct === null ? "#64748B" : epct >= 90 ? "#22C55E" : epct >= 60 ? "#F59E0B" : "#EF4444";
+    return { eid, eng, tests, ran, bl, lb, nb, epct, ec };
+  }).filter(e => e.ran.length > 0);
+
+  // Collect MITRE IDs from blocked tests
+  const mitreCovered = new Set();
+  blocked.forEach(r => { if (r.mitre_id) mitreCovered.add(r.mitre_id); });
+  likelyBlocked.forEach(r => { if (r.mitre_id) mitreCovered.add(r.mitre_id); });
+
+  // Find test meta
+  const testMeta = {};
+  Object.entries(catalog).forEach(([eid, eng]) => {
+    eng.tests.forEach(t => { testMeta[t.id] = { ...t, engineLabel: eng.label, engineColor: eng.color, engineIcon: eng.icon }; });
+  });
+
+  const verdictBadge = (s) => {
+    const map = { BLOCKED:"#22C55E", LIKELY_BLOCKED:"#A78BFA", NOT_BLOCKED:"#EF4444", UNKNOWN:"#64748B", ERROR:"#64748B" };
+    const lbl = { BLOCKED:"BLOCKED", LIKELY_BLOCKED:"LIKELY BLOCKED", NOT_BLOCKED:"NOT BLOCKED", UNKNOWN:"UNKNOWN", ERROR:"ERROR" };
+    return `<span style="background:${map[s]||"#64748B"}20;color:${map[s]||"#64748B"};border:1px solid ${map[s]||"#64748B"}40;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:700;white-space:nowrap">${lbl[s]||s}</span>`;
+  };
+
+  const sevBadge = (s) => {
+    const map = { CRITICAL:"#EF4444", HIGH:"#F59E0B", MEDIUM:"#A78BFA", LOW:"#64748B" };
+    return s ? `<span style="color:${map[s]||"#94A3B8"};font-size:11px;font-weight:600">${s}</span>` : "";
+  };
+
+  const barPct = (p) => `<div style="background:#E2E8F0;border-radius:3px;height:8px;width:100%;margin-top:4px"><div style="background:${p>=90?"#22C55E":p>=60?"#F59E0B":"#EF4444"};height:8px;border-radius:3px;width:${p}%"></div></div>`;
+
+  const toolbar = document.getElementById("reportToolbarMeta");
+  if (toolbar) toolbar.textContent = `${session.customer} · ${dateStr}`;
+
+  doc.innerHTML = `
+    <div class="rpt-page">
+      <!-- Header -->
+      <div class="rpt-header">
+        <div class="rpt-header-left">
+          <svg width="44" height="44" viewBox="0 0 36 36" fill="none">
+            <circle cx="18" cy="18" r="18" fill="#00C1D4" opacity="0.2"/>
+            <path d="M18 6C11.373 6 6 11.373 6 18C6 24.627 11.373 30 18 30C24.627 30 30 24.627 30 18C30 11.373 24.627 6 18 6Z" fill="#00C1D4" opacity="0.5"/>
+            <path d="M18 10C13.582 10 10 13.582 10 18C10 22.418 13.582 26 18 26C22.418 26 26 22.418 26 18C26 13.582 22.418 10 18 10Z" fill="#00C1D4"/>
+            <path d="M15 15L21 18L15 21V15Z" fill="#003366"/>
+          </svg>
+          <div>
+            <div style="font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:#00C1D4;font-weight:600">Palo Alto Networks · Prisma SASE</div>
+            <div style="font-size:20px;font-weight:700;color:#003366;margin-top:2px">CDSS Security Validation Report</div>
+          </div>
+        </div>
+        <div class="rpt-header-right">
+          <div class="rpt-meta-row"><span class="rpt-meta-lbl">Customer</span><span class="rpt-meta-val">${esc(session.customer)}</span></div>
+          ${session.label ? `<div class="rpt-meta-row"><span class="rpt-meta-lbl">Session</span><span class="rpt-meta-val">${esc(session.label)}</span></div>` : ""}
+          <div class="rpt-meta-row"><span class="rpt-meta-lbl">Date</span><span class="rpt-meta-val">${dateStr}, ${timeStr}</span></div>
+          <div class="rpt-meta-row"><span class="rpt-meta-lbl">Conducted by</span><span class="rpt-meta-val">${esc(session.tester)} · Palo Alto Networks SE</span></div>
+        </div>
+      </div>
+
+      <!-- Score row -->
+      <div class="rpt-score-row">
+        <div class="rpt-score-circle" style="border-color:${scoreColor}">
+          <div class="rpt-score-num" style="color:${scoreColor}">${pct}%</div>
+          <div class="rpt-score-lbl">Security Score</div>
+        </div>
+        <div class="rpt-kpis">
+          <div class="rpt-kpi"><div class="rpt-kpi-num" style="color:#22C55E">${blocked.length + likelyBlocked.length}</div><div class="rpt-kpi-lbl">Attacks Blocked</div></div>
+          <div class="rpt-kpi"><div class="rpt-kpi-num" style="color:#EF4444">${notBlocked.length}</div><div class="rpt-kpi-lbl">Not Blocked</div></div>
+          <div class="rpt-kpi"><div class="rpt-kpi-num" style="color:#64748B">${unknown.length}</div><div class="rpt-kpi-lbl">Inconclusive</div></div>
+          <div class="rpt-kpi"><div class="rpt-kpi-num" style="color:#003366">${totalDone}</div><div class="rpt-kpi-lbl">Tests Run</div></div>
+          <div class="rpt-kpi"><div class="rpt-kpi-num" style="color:#003366">${engineRows.length}</div><div class="rpt-kpi-lbl">Engines Tested</div></div>
+          <div class="rpt-kpi"><div class="rpt-kpi-num" style="color:#00C1D4">${mitreCovered.size}</div><div class="rpt-kpi-lbl">MITRE Techniques</div></div>
+        </div>
+      </div>
+
+      <!-- Narrative -->
+      <div class="rpt-narrative">
+        On <strong>${dateStr}</strong>, Palo Alto Networks SE <strong>${esc(session.tester)}</strong> conducted a live Prisma Access CDSS security validation for <strong>${esc(session.customer)}</strong>.
+        Real attack traffic was sent from an endpoint protected by Prisma Access GlobalProtect, testing ${totalDone} attack scenarios across ${engineRows.length} CDSS engines.
+        ${blocked.length + likelyBlocked.length} of ${totalDone} attacks were blocked in real time.
+        ${notBlocked.length > 0 ? `<strong style="color:#EF4444">${notBlocked.length} gap${notBlocked.length>1?"s":""} identified</strong> — see Configuration Gaps section for remediation steps.` : "<strong style=\"color:#22C55E\">All tested attacks were successfully blocked.</strong>"}
+      </div>
+    </div>
+
+    <!-- Engine Coverage Table -->
+    <div class="rpt-page rpt-break">
+      <div class="rpt-section-title">CDSS Engine Coverage</div>
+      <table class="rpt-table">
+        <thead>
+          <tr>
+            <th>Engine</th>
+            <th style="text-align:center">Tests Run</th>
+            <th style="text-align:center">Blocked</th>
+            <th style="text-align:center">Not Blocked</th>
+            <th style="min-width:140px">Score</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${engineRows.map(e => `
+          <tr>
+            <td><span style="margin-right:8px">${e.eng.icon}</span><strong>${esc(e.eng.label)}</strong></td>
+            <td style="text-align:center">${e.ran.length} / ${e.tests.length}</td>
+            <td style="text-align:center;color:#22C55E;font-weight:700">${e.bl.length + e.lb.length}</td>
+            <td style="text-align:center;color:${e.nb.length>0?"#EF4444":"#64748B"};font-weight:${e.nb.length>0?"700":"400"}">${e.nb.length}</td>
+            <td>${e.epct !== null ? `<span style="font-weight:700;color:${e.ec}">${e.epct}%</span>${barPct(e.epct)}` : "<span style='color:#64748B'>—</span>"}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Blocked Attacks -->
+    <div class="rpt-page rpt-break">
+      <div class="rpt-section-title" style="color:#166534;border-color:#22C55E40">Attacks Successfully Blocked (${blocked.length + likelyBlocked.length})</div>
+      ${[...blocked, ...likelyBlocked].length === 0 ? "<p style='color:#64748B;font-style:italic'>No completed tests yet.</p>" :
+        [...blocked, ...likelyBlocked].map(r => {
+          const m = testMeta[r.test_id] || {};
+          const mitreUrl = r.mitre_id ? (r.mitre_id.includes(".") ?
+            `https://attack.mitre.org/techniques/${r.mitre_id.replace(".","/")}/` :
+            `https://attack.mitre.org/techniques/${r.mitre_id}/`) : "";
+          return `
+          <div class="rpt-finding rpt-finding-blocked">
+            <div class="rpt-finding-header">
+              <div>
+                <span class="rpt-finding-name">${esc(r.test_name || m.name || r.test_id)}</span>
+                <span style="margin-left:8px;color:#64748B;font-size:12px">${esc(m.engineLabel||"")}</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center">
+                ${sevBadge(r.severity || m.severity)}
+                ${verdictBadge(r.status)}
+              </div>
+            </div>
+            <div class="rpt-finding-detail">${esc(r.details||"")}</div>
+            ${r.mitre_id ? `<div class="rpt-finding-mitre"><a href="${mitreUrl}" target="_blank" rel="noopener" style="color:#00C1D4;text-decoration:none;font-size:11px;font-weight:600">${esc(r.mitre_id)} — ${esc(r.mitre_name||"")}</a></div>` : ""}
+          </div>`;
+        }).join("")
+      }
+    </div>
+
+    <!-- Gaps / Recommendations -->
+    ${notBlocked.length > 0 ? `
+    <div class="rpt-page rpt-break">
+      <div class="rpt-section-title" style="color:#991B1B;border-color:#EF444440">Configuration Gaps — Action Required (${notBlocked.length})</div>
+      ${notBlocked.map(r => {
+        const m = testMeta[r.test_id] || {};
+        return `
+        <div class="rpt-finding rpt-finding-gap">
+          <div class="rpt-finding-header">
+            <div>
+              <span class="rpt-finding-name">${esc(r.test_name || m.name || r.test_id)}</span>
+              <span style="margin-left:8px;color:#64748B;font-size:12px">${esc(m.engineLabel||"")}</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              ${sevBadge(r.severity || m.severity)}
+              ${verdictBadge(r.status)}
+            </div>
+          </div>
+          <div class="rpt-finding-detail">${esc(r.details||"")}</div>
+          ${m.what_prisma_does ? `<div class="rpt-rec"><strong>Recommendation:</strong> ${esc(m.what_prisma_does)}</div>` : ""}
+        </div>`;
+      }).join("")}
+    </div>` : ""}
+
+    <!-- MITRE ATT&CK Coverage -->
+    ${mitreCovered.size > 0 ? `
+    <div class="rpt-page rpt-break">
+      <div class="rpt-section-title">MITRE ATT&CK Techniques Validated</div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
+        ${[...mitreCovered].map(id => {
+          const url = id.includes(".") ? `https://attack.mitre.org/techniques/${id.replace(".","/")}/` : `https://attack.mitre.org/techniques/${id}/`;
+          return `<a href="${url}" target="_blank" rel="noopener" style="background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;padding:5px 12px;border-radius:20px;font-size:12px;font-weight:600;text-decoration:none">${esc(id)}</a>`;
+        }).join("")}
+      </div>
+      <p style="font-size:12px;color:#64748B;margin-top:14px">
+        These MITRE ATT&CK technique IDs were validated as blocked by Prisma Access CDSS during this assessment.
+        Click any technique ID to view the full MITRE ATT&CK entry.
+      </p>
+    </div>` : ""}
+
+    <!-- Footer -->
+    <div class="rpt-footer-block">
+      <div style="display:flex;justify-content:space-between;align-items:flex-end">
+        <div>
+          <div style="font-size:11px;color:#64748B">Generated by PAPT — Prisma Access CDSS Security Validation Platform</div>
+          <div style="font-size:11px;color:#64748B;margin-top:2px">Personal tool by <strong>${esc(session.tester)}</strong>, Palo Alto Networks SE. Not an official Palo Alto Networks product.</div>
+          <div style="font-size:11px;color:#94A3B8;margin-top:2px">All test traffic uses synthetic data. Use only in authorized environments.</div>
+        </div>
+        <div style="text-align:right;font-size:11px;color:#94A3B8">
+          <div>${esc(session.customer)}</div>
+          <div>${dateStr}</div>
+          <div>CONFIDENTIAL</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("reportOverlay").style.display = "flex";
+}
+
+function closeReport() {
+  document.getElementById("reportOverlay").style.display = "none";
+}
+
+// ── Lobby & report event wiring ───────────────────────────────────────────────
+
+document.getElementById("lobbyStartBtn").addEventListener("click", startSession);
+document.getElementById("lobbyCustomer").addEventListener("keydown", e => { if (e.key === "Enter") startSession(); });
+document.getElementById("lobbyLabel").addEventListener("keydown", e => { if (e.key === "Enter") startSession(); });
+document.getElementById("btnNewSession").addEventListener("click", newSession);
+document.getElementById("btnReport").addEventListener("click", generateReport);
+document.getElementById("reportClose").addEventListener("click", closeReport);
+
 // ── Boot ─────────────────────────────────────────────────────────────────────
 loadVersion();
 checkPrismaStatus();
 checkPaptServer();
-init();
+initSession();
