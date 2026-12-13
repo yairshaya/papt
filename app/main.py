@@ -330,9 +330,26 @@ async def papt_server_status():
         return {"reachable": False, "server": config.get("papt_server", "papt.shop"), "error": str(e)[:100]}
 
 
+def _git_version() -> str:
+    """Return short git commit hash + date so the UI always shows what's deployed."""
+    import subprocess
+    try:
+        sha = subprocess.check_output(
+            ["git", "log", "-1", "--format=%h %cd", "--date=format:%d %b %H:%M"],
+            cwd=Path(__file__).parent.parent,
+            stderr=subprocess.DEVNULL,
+        ).decode().strip()
+        return sha or "unknown"
+    except Exception:
+        return "unknown"
+
+
+GIT_VERSION = _git_version()
+
+
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "version": "2.0.0", "engines": list(ENGINE_REGISTRY.keys())}
+    return {"status": "ok", "version": GIT_VERSION, "engines": list(ENGINE_REGISTRY.keys())}
 
 
 # ---------------------------------------------------------------------------

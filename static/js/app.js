@@ -620,6 +620,14 @@ function updateSummary() {
 
 // ── PAPT server connection check ─────────────────────────────────────────────
 
+async function loadVersion() {
+  try {
+    const d = await fetch("/api/health").then(r => r.json());
+    const el = document.querySelector(".footer-version");
+    if (el) el.innerHTML = `PAPT &nbsp;·&nbsp; <span style="font-family:var(--mono);color:var(--cyan)">${d.version}</span>`;
+  } catch {}
+}
+
 async function checkPaptServer() {
   const el = document.getElementById("paptServerStatus");
   if (!el) return;
@@ -639,6 +647,7 @@ async function checkPaptServer() {
 }
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
+loadVersion();
 checkPrismaStatus();
 checkPaptServer();
 init();
