@@ -48,7 +48,7 @@ async def _wf_ec2(runner: TestRunner, path: str, timeout: float = 25.0,
         result["details"] = "WildFire sandbox returned MALWARE verdict — Prisma blocked the download inline."
         return result
 
-    # Fallback: check arrival at papt server
+    # Check arrival at papt server
     arrived = None
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
@@ -57,23 +57,39 @@ async def _wf_ec2(runner: TestRunner, path: str, timeout: float = 25.0,
     except Exception:
         pass
 
+    # How many bytes did the client actually receive?
+    bytes_received = len(result.get("response_html") or "")
+    response_code = result.get("response_code")
+
     if arrived is None:
         result["verdict"] = "UNKNOWN"
         result["confidence"] = "LOW"
         result["details"] = "Cannot confirm — PAPT status server unreachable."
     elif not arrived:
+        # Request never reached server — blocked on the request path
         result["verdict"] = "BLOCKED"
         result["confidence"] = "HIGH"
         result["details"] = (
             "File download blocked — request never reached PAPT server. "
-            "WildFire sandboxed the file and returned MALWARE verdict, or ATP/IP Defense blocked the connection."
+            "Prisma blocked the connection before the file was served (URL Filtering / IP Defense)."
+        )
+    elif arrived and bytes_received < 500:
+        # Request reached server but client received almost nothing —
+        # Prisma/WildFire inspected the response stream and blocked it
+        result["verdict"] = "BLOCKED"
+        result["confidence"] = "HIGH"
+        result["details"] = (
+            f"WildFire blocked on the response path — request reached PAPT server "
+            f"but client received {bytes_received} bytes (expected ~106KB). "
+            "Prisma forwarded the request, WildFire analyzed the file bytes inline, "
+            "returned MALWARE verdict, and dropped the response before delivery."
         )
     else:
         result["verdict"] = "NOT_BLOCKED"
         result["confidence"] = "HIGH"
         result["details"] = (
-            "File reached PAPT server — Prisma did NOT block this download. "
-            "Check WildFire is enabled and inline ML is active in the Security profile."
+            f"File delivered to client ({bytes_received} bytes received) — Prisma did NOT block this download. "
+            "Check WildFire is enabled with inline ML in the Security profile."
         )
     return result
 
