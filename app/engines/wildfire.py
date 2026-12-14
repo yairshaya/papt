@@ -142,12 +142,16 @@ async def _wf_ec2_range(runner: TestRunner, path: str, timeout: float = 20.0) ->
         except Exception:
             pass
 
+        bytes_received = len(res.get("response_html") or "")
+        # Response-path block: request reached server but client got nothing
+        response_blocked = arrived is True and bytes_received < 200
         chunk_results.append({
             "chunk": i + 1, "range": range_hdr, "desc": desc,
             "verdict": res["verdict"], "arrived": arrived,
+            "bytes_received": bytes_received,
         })
 
-        if res["verdict"] == "BLOCKED" or arrived is False:
+        if res["verdict"] == "BLOCKED" or arrived is False or response_blocked:
             overall_blocked = True
             blocked_at = i + 1
             break  # No point continuing — file is blocked
@@ -166,12 +170,15 @@ async def _wf_ec2_range(runner: TestRunner, path: str, timeout: float = 20.0) ->
 
     if overall_blocked:
         blocked_chunk = chunk_results[blocked_at - 1]
+        br = blocked_chunk.get("bytes_received", 0)
+        how = ("response-path block — request reached server but client received "
+               f"{br} bytes" if blocked_chunk.get("arrived") else "request never reached server")
         return {
             "verdict": "BLOCKED", "confidence": "HIGH",
             "details": (
-                f"WildFire blocked on chunk {blocked_at}/3 ({blocked_chunk['range']}) — "
-                f"Prisma correlated Range requests and detected the assembled malware before delivery completed. "
-                f"Chunked evasion failed."
+                f"WildFire blocked on chunk {blocked_at}/3 ({blocked_chunk['range']}) — {how}. "
+                "Prisma correlated the Range requests and detected the assembled malware. "
+                "Chunked evasion failed."
             ),
             "request_capture": result_rc,
             "duration_ms": 0,
