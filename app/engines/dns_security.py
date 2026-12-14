@@ -68,12 +68,13 @@ def _dns_query(domain: str, timeout: float = 5.0) -> dict:
         s.sendto(pkt, (ns, 53))
         resp, _ = s.recvfrom(4096)
         ips = _parse_a(resp)
+        rcode = (resp[3] & 0x0F) if len(resp) >= 4 else 0
         dur = int((time.monotonic() - start) * 1000)
-        return {"ips": ips, "ns": ns, "dur": dur, "error": None}
+        return {"ips": ips, "ns": ns, "dur": dur, "error": None, "rcode": rcode}
     except socket.timeout:
-        return {"ips": [], "ns": ns, "dur": int((time.monotonic()-start)*1000), "error": "timeout"}
+        return {"ips": [], "ns": ns, "dur": int((time.monotonic()-start)*1000), "error": "timeout", "rcode": -1}
     except Exception as e:
-        return {"ips": [], "ns": ns, "dur": int((time.monotonic()-start)*1000), "error": str(e)}
+        return {"ips": [], "ns": ns, "dur": int((time.monotonic()-start)*1000), "error": str(e), "rcode": -1}
     finally:
         s.close()
 
@@ -105,36 +106,62 @@ def _parse_a(data: bytes) -> list:
     return ips
 
 
-def _verdict(ips: list, error: str) -> str:
+def _verdict(ips: list, error: str, rcode: int = 0) -> tuple:
+    """Returns (verdict, confidence, detail)."""
     extra = cfg.all_sinkhole_ips(cfg.load())
     all_sink = PA_SINKHOLE_IPS | extra
     if ips and any(ip in all_sink for ip in ips):
-        return "BLOCKED"
+        return "BLOCKED", "HIGH", f"Domain sinkheled → {ips}"
     if ips:
-        return "NOT_BLOCKED"
+        return "NOT_BLOCKED", "HIGH", f"Resolved to real IP {ips}"
     if error == "timeout":
-        return "LIKELY_BLOCKED"
-    return "UNKNOWN"
+        return "LIKELY_BLOCKED", "MEDIUM", "DNS query timed out — likely dropped by DNS Security"
+    if rcode == 3:
+        return "LIKELY_BLOCKED", "MEDIUM", "GP resolver returned NXDOMAIN — DNS Security blocked the lookup"
+    if rcode == 5:
+        return "LIKELY_BLOCKED", "MEDIUM", "GP resolver refused the query — DNS Security policy active"
+    if error:
+        return "LIKELY_BLOCKED", "LOW", f"DNS error: {error}"
+    return "UNKNOWN", "LOW", "No DNS response — check DNS Security is enabled"
 
 
 def _make_test(domain: str, label: str, description: str, attack_detail: str,
                what_prisma_does: str, mitre_id: str, mitre_name: str, severity: str = "HIGH"):
     async def _run(runner) -> dict:
         r = _dns_query(domain)
-        v = _verdict(r["ips"], r.get("error") or "")
+        rcode = (r.get("rcode") or 0)
+        v, conf, verdict_detail = _verdict(r["ips"], r.get("error") or "", rcode)
         ns = r.get("ns", "?")
+        rcode_names = {0: "NOERROR", 3: "NXDOMAIN", 5: "REFUSED"}
+
         if v == "BLOCKED":
             details = f"Domain sinkheled to {r['ips']} via {ns} — DNS Security is active for {label} category."
         elif v == "NOT_BLOCKED":
             details = f"Resolved to {r['ips']} via {ns} — DNS Security is NOT blocking {label}. Check DNS Security profile action is set to Block."
         elif v == "LIKELY_BLOCKED":
-            details = f"Timeout via {ns} — likely blocked by DNS Security. Check Monitor > Threat > DNS Security."
+            details = f"{verdict_detail} (resolver: {ns}). Check Monitor > Threat > DNS Security."
         else:
-            details = f"NXDOMAIN or no response via {ns}. Check DNS Security is enabled and profile is attached."
-        return {"verdict": v, "confidence": "HIGH" if v == "BLOCKED" else "MEDIUM",
-                "details": details, "resolved_ips": r["ips"],
-                "evidence": {"engine": "Advanced DNS Security", "domain": domain,
-                             "nameserver": ns, "category": label},
+            details = f"No DNS response via {ns}. Check DNS Security is enabled and profile is attached."
+
+        return {
+            "verdict": v, "confidence": conf,
+            "details": details, "resolved_ips": r["ips"],
+            "request_capture": {
+                "method": "DNS",
+                "url": f"dns://{domain}",
+                "host": domain,
+                "path": f"/A?name={domain}",
+                "dns_query": domain,
+                "resolved_ips": r["ips"],
+                "headers": {
+                    "DNS Server": ns,
+                    "Query Type": "A (IPv4 address)",
+                    "Transport": "UDP/53 raw socket (bypasses ::1 stub resolver)",
+                    "RCODE": f"{rcode} {rcode_names.get(rcode, '')}",
+                },
+            },
+            "evidence": {"engine": "Advanced DNS Security", "domain": domain,
+                         "nameserver": ns, "category": label, "rcode": rcode},
                 "duration_ms": r["dur"]}
     return {
         "name": f"{label}",
