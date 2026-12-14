@@ -97,7 +97,7 @@ class ConfigUpdate(BaseModel):
     setup_done: bool = False
     papt_server: str = "papt.shop"
     papt_c2_url: str = "http://papt.shop:8081"
-    papt_status_url: str = "http://papt.shop:9090"
+    papt_status_url: str = "http://ec2-51-16-31-120.il-central-1.compute.amazonaws.com:9090"
 
 
 @app.get("/api/config")
@@ -319,7 +319,7 @@ async def run_engine_stream(engine_id: str):
 async def papt_server_status():
     """Proxy check to the remote PAPT server — avoids browser CORS issues."""
     config = cfg.load()
-    status_url = config.get("papt_status_url", "http://papt.shop:8080")
+    status_url = config.get("papt_status_url", "http://ec2-51-16-31-120.il-central-1.compute.amazonaws.com:9090")
     try:
         import httpx
         async with httpx.AsyncClient(timeout=6.0) as client:
