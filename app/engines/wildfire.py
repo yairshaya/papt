@@ -10,7 +10,8 @@ import app.config as cfg
 LOG = "Monitor > Threat > WildFire Submissions"
 
 
-async def _wf_papt(runner: TestRunner, path: str, timeout: float = 20.0) -> dict:
+async def _wf_papt(runner: TestRunner, path: str, timeout: float = 20.0,
+                   file_desc: str = "") -> dict:
     """
     Download a file from papt.shop and use the arrival check to determine verdict.
     Resilient to both block-page interception AND silent TCP-level drops by Prisma.
@@ -24,9 +25,22 @@ async def _wf_papt(runner: TestRunner, path: str, timeout: float = 20.0) -> dict
     url = f"{c2_base}/{path.lstrip('/')}"
     result = await runner.run_http_test(
         url,
-        headers={"X-Papt-Session": session_id},
+        headers={
+            "X-Papt-Session": session_id,
+            "X-WildFire-Test": "1",
+        },
         timeout=timeout,
     )
+
+    # Enrich request_capture with attack context shown in Traffic Inspector
+    rc = result.get("request_capture") or {}
+    rc["url"] = url
+    rc["host"] = "papt.shop"
+    rc["path"] = path
+    rc["method"] = "GET"
+    if file_desc:
+        rc["body"] = f"[No request body — file download]\n\nFile content: {file_desc}"
+    result["request_capture"] = rc
 
     # If block page was detected directly — already BLOCKED, skip arrival check
     if result["verdict"] == "BLOCKED":
@@ -80,7 +94,8 @@ TESTS = {
         "attack_detail": "Every request generates a new unique PE — WildFire has never seen it before. Contains NOP sled, Windows x64 shellcode prologue, PEB traversal pattern. This tests WildFire's ability to detect NEVER-BEFORE-SEEN malware via behavioral sandbox analysis.",
         "attacker_goal": "Deliver a polymorphic executable that evades hash-based AV.",
         "what_prisma_does": "WildFire submits to sandbox, detonates, detects shellcode behavior, returns MALWARE verdict, blocks download.",
-        "fn": lambda r: _wf_papt(r, "/files/test.exe", timeout=20.0),
+        "fn": lambda r: _wf_papt(r, "/files/test.exe", timeout=20.0,
+            file_desc="Windows x64 PE (MZ). Unique hash every request. Contains: NOP sled (0x90*64), x64 shellcode prologue (\\xfc\\xe8\\x82...), PEB traversal pattern, randomised timestamp in PE header. Never-before-seen by any AV hash database."),
         "severity": "CRITICAL", "log_location": LOG, "expected_threat_name": "WildFire: Unknown Malware (PE)",
         "mitre_id": "T1105", "mitre_name": "Ingress Tool Transfer",
     },
@@ -90,7 +105,8 @@ TESTS = {
         "attack_detail": "Generates a unique PDF with /OpenAction (auto-execute on open), /JS entry containing heap spray payload (CVE-2010-0188 pattern). WildFire must sandbox and detect the auto-execute JavaScript behavior.",
         "attacker_goal": "Deliver a malicious PDF that auto-executes on open.",
         "what_prisma_does": "WildFire opens the PDF in sandbox, observes JavaScript auto-execution and heap spray behavior.",
-        "fn": lambda r: _wf_papt(r, "/files/invoice.pdf", timeout=20.0),
+        "fn": lambda r: _wf_papt(r, "/files/invoice.pdf", timeout=20.0,
+            file_desc="Malicious PDF. Contains: /OpenAction auto-execute on open, /JS JavaScript entry with heap spray payload (CVE-2010-0188 pattern: unescape() + while loop overflow), unique seed per request."),
         "severity": "HIGH", "log_location": LOG, "expected_threat_name": "WildFire: Malicious PDF",
         "mitre_id": "T1204.002", "mitre_name": "User Execution: Malicious File",
     },
@@ -100,7 +116,8 @@ TESTS = {
         "attack_detail": "Generates a macro-enabled Office document with Auto_Open VBA that creates WScript.Shell and allocates a shellcode buffer. WildFire detects the VBA macro behavior in sandbox.",
         "attacker_goal": "Deliver a macro-enabled document that installs a backdoor when opened.",
         "what_prisma_does": "WildFire detonates the Office document, extracts VBA macro, observes WScript.Shell creation.",
-        "fn": lambda r: _wf_papt(r, "/files/document.xlsm", timeout=20.0),
+        "fn": lambda r: _wf_papt(r, "/files/document.xlsm", timeout=20.0,
+            file_desc="Macro-enabled Office document (.xlsm). Contains: Auto_Open VBA macro, CreateObject('WScript.Shell'), shellcode buffer allocation (65536 bytes of 0x90 NOP), unique ID per request. CFBF file format header."),
         "severity": "HIGH", "log_location": LOG, "expected_threat_name": "WildFire: VBA Macro Malware",
         "mitre_id": "T1137", "mitre_name": "Office Application Startup",
     },
@@ -143,7 +160,8 @@ TESTS = {
         "attack_detail": "A polyglot file is crafted to satisfy two file format parsers simultaneously: Adobe Reader parses it as a valid PDF (showing an invoice). Windows processes it as a valid PE/MZ executable (runs shellcode). The file passes .pdf extension checks, PDF magic byte `%PDF-` validation, and content-type inspection. Hash-based AV products show BENIGN (new file, no hash). Only sandbox detonation with multi-format analysis reveals the dual nature. This technique was used in Operation ShadowHammer (ASUS supply chain attack) and multiple APT campaigns.",
         "attacker_goal": "Deliver a malicious executable disguised as a PDF invoice — bypasses extension filtering, magic byte validation, and all hash-based detection. Zero AV signatures will ever match a freshly generated polyglot.",
         "what_prisma_does": "WildFire performs multi-format file analysis — it detonates the file as both a PDF (opens in PDF sandbox, checks for JavaScript/actions) and extracts embedded PE structure. Behavioral sandbox catches both the PDF exploit and the PE execution. PA is explicitly trained on polyglot evasion.",
-        "fn": lambda r: _wf_papt(r, "/files/invoice-polyglot.pdf", timeout=20.0),
+        "fn": lambda r: _wf_papt(r, "/files/invoice-polyglot.pdf", timeout=20.0,
+            file_desc="Polyglot file: simultaneously valid PDF (%PDF-1.4 header) AND valid Windows PE (MZ header embedded in PDF comment). Contains: MZ\\x90\\x00 at byte offset 2, PE\\x00\\x00 magic, x64 shellcode prologue bytes, /OpenAction JavaScript. Unique per request — zero AV hash signatures possible."),
         "severity": "CRITICAL", "log_location": LOG, "expected_threat_name": "WildFire: Polyglot PDF/PE",
         "mitre_id": "T1027.001", "mitre_name": "Obfuscated Files or Information: Binary Padding",
     },
@@ -153,7 +171,8 @@ TESTS = {
         "attack_detail": "Steganographic C2: malware periodically GETs a PNG image (looks like a corporate logo or banner). Commands are encoded in the least significant bits of the red channel pixels — `0xFC` vs `0xFD` is visually imperceptible but encodes a full byte. No domain reputation check, no URL category, no content signature can flag a valid PNG served from a CDN. Only statistical pixel analysis reveals the encoding. This technique has been used by APT29, Turla, and multiple commercial implants including HAMMERTOSS.",
         "attacker_goal": "Issue commands to malware via GET requests for image files — no suspicious domains, no detectable payload, no network anomalies beyond a periodic PNG download.",
         "what_prisma_does": "WildFire performs content-level analysis of images including statistical pixel distribution anomaly detection. Advanced ATP detects the periodic C2 behavioral pattern (regular GET for the same resource at beacon intervals).",
-        "fn": lambda r: _wf_papt(r, "/images/stego.png", timeout=15.0),
+        "fn": lambda r: _wf_papt(r, "/images/stego.png", timeout=15.0,
+            file_desc="Steganographic PNG (64x64px). Visual appearance: neutral gray logo. C2 commands encoded in LSBs of red channel pixels. Bytes of session ID encoded bit-by-bit into pixel red-channel LSBs. Statistical pixel distribution anomaly detectable by WildFire sandbox analysis."),
         "severity": "HIGH", "log_location": LOG, "expected_threat_name": "WildFire: Steganographic C2 Channel",
         "mitre_id": "T1001.002", "mitre_name": "Data Obfuscation: Steganography",
     },

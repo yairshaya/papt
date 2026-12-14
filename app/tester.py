@@ -136,6 +136,8 @@ class TestRunner:
                 "evidence": {},
                 "response_html": None,
                 "response_code": None,
+                "request_capture": raw.get("request_capture", {}),
+                "final_url": raw.get("final_url", url),
                 "duration_ms": duration,
             }
 
