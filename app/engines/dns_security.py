@@ -20,7 +20,7 @@ import app.config as cfg
 ENGINE = "dns_security"
 LOG = "Monitor > Threat > DNS Security"
 
-PA_SINKHOLE_IPS = {"72.5.65.111", "72.5.65.112", "0.0.0.0", "192.0.2.1", "127.0.0.1"}
+PA_SINKHOLE_IPS = {"72.5.65.111", "72.5.65.112", "0.0.0.0", "192.0.2.1"}
 
 
 def _get_dns_server() -> str:
@@ -51,7 +51,7 @@ def _get_dns_server() -> str:
 
 
 def _dns_query(domain: str, timeout: float = 5.0) -> dict:
-    """Raw IPv4 UDP DNS query — bypasses ::1 stub resolver. Returns rcode in result."""
+    """Raw IPv4 UDP DNS query — bypasses ::1 stub resolver."""
     start = time.monotonic()
     ns = _get_dns_server()
     tx_id = b"\xab\xcd"
@@ -68,14 +68,12 @@ def _dns_query(domain: str, timeout: float = 5.0) -> dict:
         s.sendto(pkt, (ns, 53))
         resp, _ = s.recvfrom(4096)
         ips = _parse_a(resp)
-        # Extract RCODE from DNS response flags (byte 3, lower 4 bits)
-        rcode = (resp[3] & 0x0F) if len(resp) >= 4 else 0
         dur = int((time.monotonic() - start) * 1000)
-        return {"ips": ips, "ns": ns, "dur": dur, "error": None, "rcode": rcode}
+        return {"ips": ips, "ns": ns, "dur": dur, "error": None}
     except socket.timeout:
-        return {"ips": [], "ns": ns, "dur": int((time.monotonic()-start)*1000), "error": "timeout", "rcode": -1}
+        return {"ips": [], "ns": ns, "dur": int((time.monotonic()-start)*1000), "error": "timeout"}
     except Exception as e:
-        return {"ips": [], "ns": ns, "dur": int((time.monotonic()-start)*1000), "error": str(e), "rcode": -1}
+        return {"ips": [], "ns": ns, "dur": int((time.monotonic()-start)*1000), "error": str(e)}
     finally:
         s.close()
 
@@ -107,92 +105,37 @@ def _parse_a(data: bytes) -> list:
     return ips
 
 
-def _probe_sinkhole(ip: str, timeout: float = 3.0) -> bool:
-    """
-    Try HTTP GET to a sinkhole IP. PA's sinkhole at 72.5.65.111 runs a web
-    server — any HTTP response confirms the IP is a live sinkhole endpoint.
-    Returns True if we get any HTTP response (confirming it's a real sinkhole).
-    """
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(timeout)
-        s.connect((ip, 80))
-        s.sendall(b"GET / HTTP/1.0\r\nHost: sinkhole\r\n\r\n")
-        resp = s.recv(256)
-        s.close()
-        return len(resp) > 0
-    except Exception:
-        return False
-
-
-def _verdict(ips: list, error: str, rcode: int = 0) -> tuple:
-    """
-    Returns (verdict, confidence, detail).
-    Detection hierarchy:
-      1. Resolved to known PA sinkhole IP → BLOCKED HIGH
-      2. Resolved to unknown IP, but HTTP probe to it confirms sinkhole → BLOCKED MEDIUM
-      3. NXDOMAIN (rcode=3) or REFUSED (rcode=5) from GP resolver → LIKELY_BLOCKED MEDIUM
-      4. Timeout → LIKELY_BLOCKED MEDIUM
-      5. Real IP → NOT_BLOCKED HIGH
-      6. Otherwise → UNKNOWN LOW
-    """
+def _verdict(ips: list, error: str) -> str:
     extra = cfg.all_sinkhole_ips(cfg.load())
     all_sink = PA_SINKHOLE_IPS | extra
-
+    if ips and any(ip in all_sink for ip in ips):
+        return "BLOCKED"
     if ips:
-        if any(ip in all_sink for ip in ips):
-            # Known PA sinkhole IP — probe it via HTTP to confirm it's live
-            probe_ok = _probe_sinkhole(ips[0])
-            confidence = "HIGH" if probe_ok else "HIGH"
-            return "BLOCKED", confidence, f"Domain sinkheled → {ips} (PA sinkhole confirmed)"
-        # Unknown IP — check if it responds like a sinkhole
-        if _probe_sinkhole(ips[0]):
-            return "BLOCKED", "MEDIUM", f"Domain resolved to {ips} which responds as a sinkhole endpoint"
-        return "NOT_BLOCKED", "HIGH", f"Domain resolved to real IP {ips} — DNS Security not blocking this category"
-
-    # No IPs returned — check why
+        return "NOT_BLOCKED"
     if error == "timeout":
-        return "LIKELY_BLOCKED", "MEDIUM", "DNS query timed out — likely dropped by DNS Security"
-    if rcode == 3:  # NXDOMAIN from GP resolver = DNS Security blocked and returned NXDOMAIN
-        return "LIKELY_BLOCKED", "MEDIUM", "GP resolver returned NXDOMAIN — DNS Security blocked the lookup (configure sinkhole in DNS Security profile to get BLOCKED instead of LIKELY_BLOCKED)"
-    if rcode == 5:  # REFUSED
-        return "LIKELY_BLOCKED", "MEDIUM", "GP resolver refused the query — DNS Security policy active"
-    if error:
-        return "LIKELY_BLOCKED", "LOW", f"DNS query error: {error}"
-    return "UNKNOWN", "LOW", "No DNS response received — check DNS Security is enabled and profile is attached"
+        return "LIKELY_BLOCKED"
+    return "UNKNOWN"
 
 
 def _make_test(domain: str, label: str, description: str, attack_detail: str,
                what_prisma_does: str, mitre_id: str, mitre_name: str, severity: str = "HIGH"):
     async def _run(runner) -> dict:
         r = _dns_query(domain)
-        v, conf, details = _verdict(r["ips"], r.get("error") or "", r.get("rcode", 0))
+        v = _verdict(r["ips"], r.get("error") or "")
         ns = r.get("ns", "?")
-        rcode = r.get("rcode", 0)
-        rcode_names = {0: "NOERROR", 1: "FORMERR", 2: "SERVFAIL", 3: "NXDOMAIN", 5: "REFUSED"}
-        full_details = f"{details} (resolver: {ns})"
-        return {
-            "verdict": v, "confidence": conf,
-            "details": full_details, "resolved_ips": r["ips"],
-            "request_capture": {
-                "method": "DNS",
-                "url": f"dns://{domain}",
-                "host": domain,
-                "path": f"/A?name={domain}",
-                "dns_query": domain,
-                "resolved_ips": r["ips"],
-                "headers": {
-                    "DNS Server": ns,
-                    "Query Type": "A (IPv4 address)",
-                    "Transport": "UDP/53 raw socket (bypasses ::1 stub resolver)",
-                    "RCODE": f"{rcode} {rcode_names.get(rcode, '')}",
-                    "TX-ID": "0xABCD",
-                },
-            },
-            "evidence": {"engine": "Advanced DNS Security", "domain": domain,
-                         "nameserver": ns, "category": label, "rcode": rcode},
-            "duration_ms": r["dur"],
-        }
+        if v == "BLOCKED":
+            details = f"Domain sinkheled to {r['ips']} via {ns} — DNS Security is active for {label} category."
+        elif v == "NOT_BLOCKED":
+            details = f"Resolved to {r['ips']} via {ns} — DNS Security is NOT blocking {label}. Check DNS Security profile action is set to Block."
+        elif v == "LIKELY_BLOCKED":
+            details = f"Timeout via {ns} — likely blocked by DNS Security. Check Monitor > Threat > DNS Security."
+        else:
+            details = f"NXDOMAIN or no response via {ns}. Check DNS Security is enabled and profile is attached."
+        return {"verdict": v, "confidence": "HIGH" if v == "BLOCKED" else "MEDIUM",
+                "details": details, "resolved_ips": r["ips"],
+                "evidence": {"engine": "Advanced DNS Security", "domain": domain,
+                             "nameserver": ns, "category": label},
+                "duration_ms": r["dur"]}
     return {
         "name": f"{label}",
         "description": description,
