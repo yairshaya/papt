@@ -241,6 +241,75 @@ async def serve_graph_c2(request: Request):
     })
 
 
+@c2_app.get("/samples/bladabindi.exe")
+async def serve_bladabindi(request: Request):
+    """Real modified Bladabindi (njRAT) sample — served for WildFire sandbox testing.
+    Accessed via EC2 hostname (not papt.shop) so domain reputation doesn't block it
+    and WildFire actually gets to scan the file content."""
+    from pathlib import Path as _Path
+    p = _Path("/app/samples/bladabindi.exe")
+    if not p.exists():
+        return JSONResponse({"error": "sample not ready — rebuild Docker image"}, status_code=404)
+    data = p.read_bytes()
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": "attachment; filename=invoice_q4.exe",
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(len(data)),
+            "Server": "Apache/2.4.54",
+            "X-PAPT-File": "real-malware-modified",
+        },
+    )
+
+
+@c2_app.get("/samples/malware-chunk.exe")
+async def serve_malware_range(request: Request):
+    """Same Bladabindi sample but with HTTP Range support for the chunked-download bypass test.
+    Downloads first N bytes only — tests whether WildFire inspects partial downloads."""
+    from pathlib import Path as _Path
+    p = _Path("/app/samples/bladabindi.exe")
+    if not p.exists():
+        return JSONResponse({"error": "sample not ready — rebuild Docker image"}, status_code=404)
+    data = p.read_bytes()
+    total = len(data)
+
+    range_hdr = request.headers.get("range", "")
+    if range_hdr.startswith("bytes="):
+        try:
+            rng = range_hdr[6:].split("-")
+            start = int(rng[0]) if rng[0] else 0
+            end   = int(rng[1]) if len(rng) > 1 and rng[1] else total - 1
+            end   = min(end, total - 1)
+            chunk = data[start:end + 1]
+            return Response(
+                content=chunk,
+                status_code=206,
+                media_type="application/octet-stream",
+                headers={
+                    "Content-Range":  f"bytes {start}-{end}/{total}",
+                    "Accept-Ranges":  "bytes",
+                    "Content-Length": str(len(chunk)),
+                    "Server":         "Apache/2.4.54",
+                },
+            )
+        except (ValueError, IndexError):
+            pass
+
+    # No Range header — serve full file
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": "attachment; filename=update_patch.exe",
+            "Accept-Ranges":       "bytes",
+            "Content-Length":      str(total),
+            "Server":              "Apache/2.4.54",
+        },
+    )
+
+
 # Health check
 @c2_app.get("/health")
 async def health():

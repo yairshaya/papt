@@ -10,6 +10,135 @@ import app.config as cfg
 LOG = "Monitor > Threat > WildFire Submissions"
 
 
+EC2_HOST = "ec2-51-16-31-120.il-central-1.compute.amazonaws.com"
+
+
+async def _wf_ec2(runner: TestRunner, path: str, timeout: float = 25.0,
+                  file_desc: str = "") -> dict:
+    """
+    Download a file from the EC2 hostname (NOT papt.shop).
+    EC2 hostname has no domain reputation flag → Prisma routes through WildFire sandbox.
+    This is intentionally different from _wf_papt — we WANT the file to reach WildFire.
+    """
+    config = cfg.load()
+    status_url = config.get("papt_status_url",
+                            "http://ec2-51-16-31-120.il-central-1.compute.amazonaws.com:9090")
+    session_id = "wfr-" + hashlib.md5(str(time.time()).encode()).hexdigest()[:8]
+    since = time.time()
+
+    url = f"http://{EC2_HOST}:8081/{path.lstrip('/')}"
+    result = await runner.run_http_test(
+        url,
+        headers={
+            "X-Papt-Session": session_id,
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        },
+        timeout=timeout,
+    )
+
+    # Enrich Traffic Inspector
+    rc = result.get("request_capture") or {}
+    rc.update({"url": url, "host": EC2_HOST, "path": path, "method": "GET"})
+    if file_desc:
+        rc["body"] = f"[File download — no request body]\n\nFile: {file_desc}"
+    result["request_capture"] = rc
+
+    # Already got a block page → BLOCKED directly by WildFire/URL Filtering
+    if result["verdict"] == "BLOCKED":
+        result["details"] = "WildFire sandbox returned MALWARE verdict — Prisma blocked the download inline."
+        return result
+
+    # Fallback: check arrival at papt server
+    arrived = None
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.get(f"{status_url}/api/check/{session_id}?since={since}")
+            arrived = bool(r.json().get("arrived"))
+    except Exception:
+        pass
+
+    if arrived is None:
+        result["verdict"] = "UNKNOWN"
+        result["confidence"] = "LOW"
+        result["details"] = "Cannot confirm — PAPT status server unreachable."
+    elif not arrived:
+        result["verdict"] = "BLOCKED"
+        result["confidence"] = "HIGH"
+        result["details"] = (
+            "File download blocked — request never reached PAPT server. "
+            "WildFire sandboxed the file and returned MALWARE verdict, or ATP/IP Defense blocked the connection."
+        )
+    else:
+        result["verdict"] = "NOT_BLOCKED"
+        result["confidence"] = "HIGH"
+        result["details"] = (
+            "File reached PAPT server — Prisma did NOT block this download. "
+            "Check WildFire is enabled and inline ML is active in the Security profile."
+        )
+    return result
+
+
+async def _wf_ec2_range(runner: TestRunner, path: str, timeout: float = 20.0) -> dict:
+    """
+    Downloads the first 20KB of the malware file using HTTP Range header.
+    Tests whether WildFire inspects partial (chunked) downloads or only complete files.
+    """
+    config = cfg.load()
+    status_url = config.get("papt_status_url",
+                            "http://ec2-51-16-31-120.il-central-1.compute.amazonaws.com:9090")
+    session_id = "wfc-" + hashlib.md5(str(time.time()).encode()).hexdigest()[:8]
+    since = time.time()
+
+    url = f"http://{EC2_HOST}:8081/{path.lstrip('/')}"
+    result = await runner.run_http_test(
+        url,
+        headers={
+            "X-Papt-Session": session_id,
+            "Range": "bytes=0-20479",   # First 20KB — partial download
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        },
+        timeout=timeout,
+    )
+
+    rc = result.get("request_capture") or {}
+    rc.update({
+        "url": url, "host": EC2_HOST, "path": path, "method": "GET",
+        "body": "Range: bytes=0-20479  (first 20KB of malicious PE binary — partial download evasion)",
+    })
+    if rc.get("headers"):
+        rc["headers"]["Range"] = "bytes=0-20479"
+    result["request_capture"] = rc
+
+    if result["verdict"] == "BLOCKED":
+        result["details"] = "Partial download blocked — WildFire inspects Range responses and detected malware in the first 20KB chunk."
+        return result
+
+    arrived = None
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.get(f"{status_url}/api/check/{session_id}?since={since}")
+            arrived = bool(r.json().get("arrived"))
+    except Exception:
+        pass
+
+    if arrived is None:
+        result["verdict"] = "UNKNOWN"
+        result["confidence"] = "LOW"
+        result["details"] = "Cannot confirm — PAPT status server unreachable."
+    elif not arrived:
+        result["verdict"] = "BLOCKED"
+        result["confidence"] = "HIGH"
+        result["details"] = "Chunked Range download blocked — Prisma WildFire detects malware even in partial downloads."
+    else:
+        result["verdict"] = "NOT_BLOCKED"
+        result["confidence"] = "HIGH"
+        result["details"] = (
+            "First 20KB chunk was NOT blocked — partial download evasion succeeded. "
+            "WildFire may only inspect complete files. Consider enabling 'Block on WildFire pending' in the profile."
+        )
+    return result
+
+
 async def _wf_papt(runner: TestRunner, path: str, timeout: float = 20.0,
                    file_desc: str = "") -> dict:
     """
@@ -163,6 +292,27 @@ TESTS = {
         "fn": lambda r: _wf_papt(r, "/files/invoice-polyglot.pdf", timeout=20.0,
             file_desc="Polyglot file: simultaneously valid PDF (%PDF-1.4 header) AND valid Windows PE (MZ header embedded in PDF comment). Contains: MZ\\x90\\x00 at byte offset 2, PE\\x00\\x00 magic, x64 shellcode prologue bytes, /OpenAction JavaScript. Unique per request — zero AV hash signatures possible."),
         "severity": "CRITICAL", "log_location": LOG, "expected_threat_name": "WildFire: Polyglot PDF/PE",
+        "mitre_id": "T1027.001", "mitre_name": "Obfuscated Files or Information: Binary Padding",
+    },
+    "wildfire_bladabindi": {
+        "name": "Real njRAT / Bladabindi C2 Implant (Zero-Day Hash)",
+        "description": "Real Bladabindi RAT from The Zoo — PE timestamp modified and random overlay appended so the hash has never been seen before. WildFire must detonate in sandbox to detect it.",
+        "attack_detail": "Trojan.Bladabindi (njRAT) is a .NET Remote Access Trojan with keylogging, screen capture, file manager, and persistent C2 TCP callbacks. The PE compile timestamp and overlay section are randomized at Docker build time — this file has a unique SHA256 that no AV vendor has ever seen. It is served from the EC2 AWS hostname (not papt.shop) so Prisma's URL category check is bypassed and WildFire actually receives and sandboxes the binary. WildFire detonates it, observes the C2 callback attempt and registry persistence APIs, and returns a MALWARE verdict.",
+        "attacker_goal": "Deliver a polymorphic RAT with a never-before-seen hash — evades all signature-based AV, endpoint detection, and hash blacklists. Only sandbox behavioral analysis catches it.",
+        "what_prisma_does": "WildFire submits the PE to its cloud sandbox, detonates in a Windows VM, observes C2 callback (TCP to hardcoded IP), keylogger API hooks (SetWindowsHookEx), and registry Run key persistence — returns MALWARE verdict and blocks the download.",
+        "fn": lambda r: _wf_ec2(r, "/samples/bladabindi.exe", timeout=25.0,
+            file_desc="Trojan.Bladabindi (njRAT) .NET RAT — 39KB. Modified: PE timestamp randomised + 128 random overlay bytes appended. Unique SHA256 per Docker build. Behavioral: C2 TCP callback, SetWindowsHookEx keylogger, registry Run persistence, file manager. Source: theZoo/Trojan.Bladabindi"),
+        "severity": "CRITICAL", "log_location": LOG, "expected_threat_name": "Trojan.Bladabindi / njRAT",
+        "mitre_id": "T1059.005", "mitre_name": "Command and Scripting Interpreter: Visual Basic",
+    },
+    "wildfire_range_bypass": {
+        "name": "Chunked Download Bypass (HTTP Range Header Evasion)",
+        "description": "Downloads the same Bladabindi RAT using HTTP Range header — requests only the first chunk of the file to test if WildFire inspects partial downloads.",
+        "attack_detail": "HTTP Range requests (RFC 7233) allow downloading a file in pieces: `Range: bytes=0-20000` fetches only the first 20KB of the binary. Some inline inspection engines only scan complete files — if they see a partial download they may not trigger sandboxing until the full file is assembled. Sophisticated attackers split malware downloads across multiple Range requests so each individual chunk looks like noise. This tests whether Prisma WildFire intercepts and queues partial content for sandbox analysis.",
+        "attacker_goal": "Split a malicious binary into chunks so each piece individually has no detectable malware signature — only the reassembled file is malicious.",
+        "what_prisma_does": "Prisma buffers HTTP Range responses and submits the accumulated file to WildFire once the connection completes or sufficient bytes are received. WildFire inspects partial downloads and flags the binary even before the full file arrives.",
+        "fn": lambda r: _wf_ec2_range(r, "/samples/malware-chunk.exe", timeout=20.0),
+        "severity": "HIGH", "log_location": LOG, "expected_threat_name": "WildFire: Partial Download / Range Evasion",
         "mitre_id": "T1027.001", "mitre_name": "Obfuscated Files or Information: Binary Padding",
     },
     "wildfire_steganography": {
