@@ -20,7 +20,7 @@ import app.config as cfg
 ENGINE = "dns_security"
 LOG = "Monitor > Threat > DNS Security"
 
-PA_SINKHOLE_IPS = {"72.5.65.111", "72.5.65.112", "0.0.0.0", "192.0.2.1"}
+PA_SINKHOLE_IPS = {"72.5.65.111", "72.5.65.112", "0.0.0.0", "192.0.2.1", "127.0.0.1"}
 
 
 def _get_dns_server() -> str:
