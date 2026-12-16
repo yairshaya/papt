@@ -34,7 +34,7 @@ DEFAULTS = {
     "papt_c2_url": "http://papt.shop:8081",    # C2 HTTP — will be blocked by Prisma (this IS the demo)
     # Status URL uses AWS EC2 hostname — Prisma won't flag this as C2
     # so the app can still check if attacks arrived even when GP is connected
-    "papt_status_url": "http://ec2-51-16-31-120.il-central-1.compute.amazonaws.com:9090",
+    "papt_status_url": "http://ec2-16-164-35-36.il-central-1.compute.amazonaws.com:9090",
 
     # ── Tenant info (display only) ────────────────────────────────────────
     "tenant_name": "",

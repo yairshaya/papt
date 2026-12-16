@@ -10,7 +10,7 @@ import app.config as cfg
 LOG = "Monitor > Threat > WildFire Submissions"
 
 
-EC2_HOST = "ec2-51-16-31-120.il-central-1.compute.amazonaws.com"
+EC2_HOST = "ec2-16-164-35-36.il-central-1.compute.amazonaws.com"
 
 
 async def _wf_ec2(runner: TestRunner, path: str, timeout: float = 25.0,
@@ -22,7 +22,7 @@ async def _wf_ec2(runner: TestRunner, path: str, timeout: float = 25.0,
     """
     config = cfg.load()
     status_url = config.get("papt_status_url",
-                            "http://ec2-51-16-31-120.il-central-1.compute.amazonaws.com:9090")
+                            "http://ec2-16-164-35-36.il-central-1.compute.amazonaws.com:9090")
     session_id = "wfr-" + hashlib.md5(str(time.time()).encode()).hexdigest()[:8]
     since = time.time()
 
@@ -103,7 +103,7 @@ async def _wf_ec2_range(runner: TestRunner, path: str, timeout: float = 20.0) ->
     """
     config = cfg.load()
     status_url = config.get("papt_status_url",
-                            "http://ec2-51-16-31-120.il-central-1.compute.amazonaws.com:9090")
+                            "http://ec2-16-164-35-36.il-central-1.compute.amazonaws.com:9090")
     base_session = "wfc-" + hashlib.md5(str(time.time()).encode()).hexdigest()[:8]
     since = time.time()
     url = f"http://{EC2_HOST}:8081/{path.lstrip('/')}"
@@ -213,7 +213,7 @@ async def _wf_papt(runner: TestRunner, path: str, timeout: float = 20.0,
     """
     config = cfg.load()
     c2_base = config.get("papt_c2_url", "http://papt.shop:8081")
-    status_url = config.get("papt_status_url", "http://ec2-51-16-31-120.il-central-1.compute.amazonaws.com:9090")
+    status_url = config.get("papt_status_url", "http://ec2-16-164-35-36.il-central-1.compute.amazonaws.com:9090")
     session_id = "wf-" + hashlib.md5(str(time.time()).encode()).hexdigest()[:8]
     since = time.time()
 
