@@ -29,6 +29,11 @@ PA_BLOCK_PHRASES = [
     "palo alto networks url filtering block page",
     "access to this page is blocked",
     "web access blocked",
+    # Prisma Access application policy block page (HTTP 503)
+    "application blocked",
+    "has been blocked in accordance with company policy",
+    "in accordance with company policy",
+    "blocked in accordance with",
     # Threat-specific blocks
     "wildfire blocked this file",
     "wildfire: malware detected",
@@ -186,6 +191,20 @@ class Inspector:
             }
 
         # ── 3. PA heuristic block page detection ─────────────────────────
+        # PA's 503 Application Blocked page always sends P3P: CP="CAO PSA OUR"
+        p3p = headers.get("p3p", headers.get("P3P", ""))
+        if "CAO PSA OUR" in p3p and status_code == 503:
+            ev = _extract_evidence(body or "")
+            ev.detection_method = "pa_503_policy_block"
+            ev.confidence = "HIGH"
+            ev.engine = "Prisma Access Policy"
+            return {
+                "verdict": "BLOCKED",
+                "confidence": "HIGH",
+                "details": "✅ Prisma Access policy block — HTTP 503 Application Blocked (P3P header confirmed PA proxy). Access denied by company policy.",
+                "evidence": ev.to_dict(),
+            }
+
         if body:
             for phrase in PA_BLOCK_PHRASES:
                 if phrase in lower:
