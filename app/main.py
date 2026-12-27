@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import app.config as cfg
 from app.tester import TestRunner
-from app.engines import dns_security, url_filtering, wildfire, advanced_threat, ip_defense, dlp, saas_security
+from app.engines import dns_security, url_filtering, wildfire, advanced_threat, ip_defense, dlp, saas_security, evasion
 
 # ---------------------------------------------------------------------------
 # Engine registry
@@ -70,6 +70,13 @@ ENGINE_REGISTRY = {
         "icon": "☁️",
         "color": "#6366F1",
         "description": "Unsanctioned apps, shadow IT, anonymous file upload",
+    },
+    "evasion": {
+        "module": evasion,
+        "label": "SSE Evasion Showcase",
+        "icon": "🕵️",
+        "color": "#FF6B35",
+        "description": "DoH bypass, polyglot files, steganographic C2, LOLBins — attacks competitors miss",
     },
 }
 
