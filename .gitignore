@@ -13,8 +13,9 @@ data/
 *.key
 *.log
 
-# Docker
-papt-server/__pycache__/
+# Server-side code lives in the private repo yairshaya/papt-server and must never
+# be checked out on a demo laptop — endpoint AV quarantines the file generator.
+papt-server/
 
 # OS
 .DS_Store

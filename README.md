@@ -11,14 +11,19 @@ Access logs, not slides.
 
 ## Architecture
 
+The server and client live in **separate repositories**. The server half holds
+offensive tooling (malware generator, C2 profiles, DNS tunnel) and is kept in a
+private repo so it is only ever checked out on the cloud VM that runs it —
+never on a demo laptop, where endpoint AV will quarantine it.
+
 ```
-papt-server/        ← Deploy on AWS (papt.shop)
+yairshaya/papt-server (private)  ← Deploy on AWS (papt.shop)
   DNS tunnel server (port 53)   — real iodine-style tunneling
   C2 HTTP listener (port 8081)  — Cobalt Strike + Sliver profiles
   WildFire file server          — fresh PE/PDF/Office on every request
-  Status API (port 8080)        — client verifies if attacks arrived
+  Status API (port 9090)        — client verifies if attacks arrived
 
-app/                ← Run on demo laptop (GP-connected to Prisma)
+app/                ← this repo; run on demo laptop (GP-connected to Prisma)
   7 CDSS engine panels, 36 attack tests
   Smart block-page detection (custom signature support)
   Traffic Inspector — shows raw request/response
@@ -66,7 +71,9 @@ Open **http://localhost:8080** in your browser.
 
 ## Deploy the PAPT Server on AWS
 
-The PAPT server (`papt-server/`) runs on a cloud VM. It provides:
+The PAPT server lives in its own private repo —
+[yairshaya/papt-server](https://github.com/yairshaya/papt-server) — and runs on a
+cloud VM. Do not clone it onto a demo laptop. It provides:
 - Real DNS tunnel listener at `tunnel.papt.shop`
 - Real C2 HTTP listener (Cobalt Strike + Sliver profiles)
 - Fresh WildFire test files (new hash on every request)
@@ -108,9 +115,9 @@ curl -fsSL https://get.docker.com | sh
 sudo usermod -aG docker $USER
 newgrp docker
 
-# Clone the repo
-git clone https://github.com/yairshaya/papt.git
-cd papt/papt-server
+# Clone the private server repo (needs a deploy key or PAT with repo scope)
+git clone https://github.com/yairshaya/papt-server.git
+cd papt-server
 
 # Set your server IP
 echo "SERVER_IP=$(curl -s ifconfig.me)" > .env
